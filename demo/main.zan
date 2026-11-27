@@ -1,0 +1,170 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using Gui;
+using Game.Foundation;
+using Game.Foundation.Gui;
+using Game.Kit;
+using Platform;
+
+// 平台层最小演示：设置读写、F11 全屏、按键重绑定、帧率上限、本地化。
+// DEMO_AUTO=1 时自动跑一遍（含真实窗口全屏切换）并打印 PASS/FAIL，退出码 0/1。
+public class DemoLoop : IGuiHostLoop {
+    Settings s;
+    KeyRebind rebind;
+    FrameLimiter limiter;
+    bool auto;
+    double t;
+    int step;
+    int fails;
+    double px;
+    double vy;
+    double py;
+    double avgMs;
+    int frames;
+    double msSum;
+
+    public void Start(GuiHost host) {
+        Canvas.SetBackend(0);   // 与 common/kit 一致：CPU 后端，避免 macOS GL 文字丢失
+        AppPaths.Init("ZanDemoStudio", "PlatformDemo");
+        this.s = new Settings(AppPaths.SettingsFile());
+        this.s.DefaultBinding("left", Vk.A, Vk.Left);
+        this.s.DefaultBinding("right", Vk.D, Vk.Right);
+        this.s.DefaultBinding("jump", Vk.Space, Vk.W);
+        this.auto = Environment.GetEnvironmentVariable("DEMO_AUTO") == "1";
+        if (this.auto) { SafeSave.Delete(AppPaths.SettingsFile()); }
+        this.s.Load();
+        if (this.s.language == "") { this.s.language = "zh"; }
+        Loc.InitDir(DemoLoop.LangDir(), this.s.language);
+        this.s.ApplyInput(host.Input());
+        Display.Apply(host, this.s);
+        this.limiter = new FrameLimiter(this.s.fpsCap);
+        this.rebind = new KeyRebind(this.s, host.Input());
+        this.rebind.reserved.Add(Vk.F11);
+        this.px = 640; this.py = 500;
+        Console.WriteLine("data dir: " + AppPaths.Root());
+    }
+
+    static string LangDir() {
+        string[] c = new string[] { "demo/lang", "lang", Path.Combine(Path.GetDirectoryName(Environment.ProcessPath), "lang") };
+        for (int i = 0; i < c.Length; i = i + 1) { if (File.Exists(Path.Combine(c[i], "zh.json"))) { return c[i]; } }
+        return "demo/lang";
+    }
+
+    public void Event(GuiHost host, int kind, int code) {
+        if (kind != 4) { return; }
+        if (this.rebind.Listening()) { this.rebind.Feed(code); return; }
+        if (code == Vk.Escape) { host.RequestStop(); }
+        else if (code == Vk.F11) { this.s.windowMode = Display.Toggle(host); this.s.Save(); }
+        else if (code == Vk.R) { this.rebind.Begin("jump", 0); }
+        else if (code == Vk.Digit(1) || code == Vk.Digit(2) || code == Vk.Digit(3)) {
+            int[] caps = new int[] { 0, 30, 60 };
+            this.s.fpsCap = caps[code - Vk.Digit(1)];
+            this.limiter.SetTarget(this.s.fpsCap);
+            this.s.Save();
+        }
+        else if (code == Vk.Letter("m")) { this.s.muted = !this.s.muted; this.s.Save(); }
+        else if (code == Vk.Letter("l")) {
+            this.s.language = this.s.language == "zh" ? "en" : "zh";
+            Loc.SetLanguage(this.s.language);
+            this.s.Save();
+        }
+    }
+
+    public void FixedUpdate(GuiHost host, int dt) { }
+
+    public void Update(GuiHost host, int dt) {
+        this.limiter.Wait();
+        Display.Update(host);
+        double sec = Math.Min(0.05, dt / 1000.0);
+        this.t = this.t + sec;
+        InputMap im = host.Input();
+        if (im.Down("left")) { this.px = this.px - 400 * sec; }
+        if (im.Down("right")) { this.px = this.px + 400 * sec; }
+        if (im.Pressed("jump") && this.py >= 500) { this.vy = -700; }
+        this.vy = this.vy + 2000 * sec;
+        this.py = Math.Min(500, this.py + this.vy * sec);
+        if (this.limiter.lastFrameMs > 0) {
+            this.msSum = this.msSum + this.limiter.lastFrameMs; this.frames = this.frames + 1;
+            if (this.frames >= 30) { this.avgMs = this.msSum / this.frames; this.msSum = 0; this.frames = 0; }
+        }
+        if (this.auto) { this.Auto(host); }
+    }
+
+    void Check(bool ok, string what) {
+        Console.WriteLine((ok ? "PASS " : "FAIL ") + what);
+        if (!ok) { this.fails = this.fails + 1; }
+    }
+
+    void Auto(GuiHost host) {
+        if (this.step == 0 && this.t > 0.5) {
+            this.step = 1;
+            string slot = AppPaths.SaveFile("auto");
+            this.Check(SafeSave.Write(slot, "{\"level\":3}", 1) && SafeSave.Read(slot).payload == "{\"level\":3}", "save slot in " + AppPaths.Saves());
+            this.Check(!Display.IsFullscreen(host), "starts windowed");
+            Display.SetMode(host, Display.Borderless);
+        } else if (this.step == 1 && this.t > 2.5) {
+            this.step = 2;
+            this.Check(Display.IsFullscreen(host) && Display.Mode() == Display.Borderless, "borderless fullscreen entered (stage " + Convert.ToString(host.StageWidth()) + "x" + Convert.ToString(host.StageHeight()) + ")");
+            Display.SetMode(host, Display.Windowed, 1024, 576, 0);
+        } else if (this.step == 2 && this.t > 4.5) {
+            this.step = 3;
+            this.Check(!Display.IsFullscreen(host) && Display.Mode() == Display.Windowed, "back to windowed");
+            this.rebind.Begin("jump", 0);
+            this.rebind.Feed(Vk.Letter("k"));
+            this.Check(this.s.Keys("jump")[0] == Vk.Letter("k"), "rebind jump -> K");
+            this.limiter.SetTarget(30);
+            this.frames = 0; this.msSum = 0; this.avgMs = 0;
+        } else if (this.step == 3 && this.t > 6.5) {
+            this.step = 4;
+            this.Check(this.avgMs > 30 && this.avgMs < 37, "fps cap 30 -> avg " + Convert.ToString((int)(this.avgMs * 10) / 10.0) + " ms/frame");
+            this.s.fpsCap = 30;
+            this.Check(this.s.Save(), "settings saved");
+            Settings r = new Settings(AppPaths.SettingsFile());
+            r.DefaultBinding("jump", Vk.Space);
+            this.Check(r.Load() && r.fpsCap == 30 && r.Keys("jump")[0] == Vk.Letter("k"), "settings reload");
+            Console.WriteLine(this.fails == 0 ? "DEMO AUTO: ALL PASS" : "DEMO AUTO: " + Convert.ToString(this.fails) + " FAIL");
+            host.RequestStop();
+        }
+    }
+
+    void Text(Canvas c, int x, int y, string s, int col, int size) {
+        c.DrawText(CDraw.MapX(x), CDraw.MapY(y), s, col, CDraw.MapW(size));
+    }
+
+    public void Render(GuiHost host, Canvas c, double alpha) {
+        int white = CDraw.Argb(255, 235, 235, 240);
+        int dim = CDraw.Argb(255, 150, 150, 165);
+        int gold = CDraw.Argb(255, 250, 200, 90);
+        CDraw.FillRect(c, 0, 0, host.StageWidth(), host.StageHeight(), CDraw.Argb(255, 28, 30, 38));
+        this.Text(c, 40, 40, Loc.T("demo.title"), white, 34);
+        this.Text(c, 40, 100, Loc.F("demo.mode", Display.ModeName(Display.Mode())), white, 22);
+        string cap = this.s.fpsCap <= 0 ? Loc.T("demo.unlimited") : Convert.ToString(this.s.fpsCap);
+        this.Text(c, 40, 135, Loc.F("demo.fps", cap, Convert.ToString((int)(this.avgMs * 10) / 10.0)), white, 22);
+        this.Text(c, 40, 170, Loc.F("demo.lang", this.s.language), white, 22);
+        List<int> jk = this.s.Keys("jump");
+        string keys = "";
+        for (int i = 0; i < jk.Count; i = i + 1) { keys = keys + (i > 0 ? " / " : "") + KeyNames.Display(jk[i]); }
+        this.Text(c, 40, 205, this.rebind.Listening() ? Loc.T("demo.listen") : Loc.F("demo.jump", keys), this.rebind.Listening() ? gold : white, 22);
+        this.Text(c, 40, 250, Loc.T("demo.keys"), dim, 18);
+        this.Text(c, 40, 280, Loc.F("demo.saved", AppPaths.SettingsFile()), dim, 16);
+        CDraw.FillRect(c, 0, 540, host.StageWidth(), 4, CDraw.Argb(255, 80, 84, 100));
+        CDraw.FillRect(c, (int)this.px - 20, (int)this.py, 40, 40, gold);
+    }
+
+    public void Stop(GuiHost host) {
+        this.s.Save();
+        Loc.WriteMissingReport(Path.Combine(AppPaths.Logs(), "loc-missing.json"));
+    }
+
+    public int Fails() { return this.fails; }
+}
+
+public class DemoApp {
+    public static void Main() {
+        GuiHost host = new GuiHost("Platform Demo", 1280, 720, 16);
+        DemoLoop loop = new DemoLoop();
+        host.Run(loop);
+        if (loop.Fails() > 0) { Environment.Exit(1); }
+    }
+}

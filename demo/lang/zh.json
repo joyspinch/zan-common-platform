@@ -1,0 +1,16 @@
+{
+  "menu.start": "开始游戏",
+  "hud.gold": "金币：{0}",
+  "hud.pair": "{0} 对 {1}，{{不是占位}}",
+  "greet": "你好，{name}！今天是第 {day} 天",
+  "key.Space": "空格",
+  "demo.title": "平台层演示",
+  "demo.mode": "显示模式：{0}",
+  "demo.fps": "帧率上限：{0}（实测 {1} ms/帧）",
+  "demo.lang": "语言：{0}",
+  "demo.keys": "F11 全屏 · R 改跳跃键 · 1/2/3 帧率 不限/30/60 · M 静音 · L 切语言 · Esc 退出",
+  "demo.jump": "跳跃键：{0}",
+  "demo.listen": "请按新的跳跃键（Esc 取消）…",
+  "demo.saved": "设置文件：{0}",
+  "demo.unlimited": "不限"
+}
