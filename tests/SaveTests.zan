@@ -1,0 +1,67 @@
+using System;
+using System.IO;
+using Platform;
+
+public class SaveTests {
+    public static void Run() {
+        T.Check(Checksum.Crc32Hex("123456789") == "cbf43926", "crc32 check value");
+        T.Check(Checksum.Crc32Hex("") == "00000000", "crc32 empty");
+        string p = AppPaths.SaveFile("slot1");
+        SafeSave.Delete(p);
+
+        // 首次写入 + 读回
+        T.Check(SafeSave.Write(p, "{\"gold\":1,\"名字\":\"张三\"}", 3, true), "write1");
+        SaveData d = SafeSave.Read(p);
+        T.Check(d.ok && d.source == "main" && d.version == 3 && d.payload == "{\"gold\":1,\"名字\":\"张三\"}", "read1");
+        T.Check(!File.Exists(p + ".tmp"), "no tmp left");
+
+        // 第二次写入：旧档成为 .bak
+        T.Check(SafeSave.Write(p, "{\"gold\":2}", 3, true), "write2");
+        T.Check(SafeSave.Read(p).payload == "{\"gold\":2}", "read2");
+        T.Check(SafeSave.Parse(File.ReadAllText(p + ".bak")).payload.IndexOf("\"gold\":1") >= 0, "bak is previous");
+
+        // 模拟崩溃：写完 tmp 后挂掉 → 正式档仍是旧的完整档
+        SafeSave.FaultStep = 1;
+        T.Check(!SafeSave.Write(p, "{\"gold\":3}", 3, true), "fault1 reported");
+        SafeSave.FaultStep = 0;
+        SaveData f1 = SafeSave.Read(p);
+        T.Check(f1.ok && f1.source == "main" && f1.payload == "{\"gold\":2}", "fault1 main intact");
+
+        // 模拟崩溃：备份已更新、Move 前挂掉 → 正式档仍完整
+        SafeSave.FaultStep = 3;
+        T.Check(!SafeSave.Write(p, "{\"gold\":4}", 3, true), "fault3 reported");
+        SafeSave.FaultStep = 0;
+        T.Check(SafeSave.Read(p).payload == "{\"gold\":2}", "fault3 main intact");
+        T.Check(SafeSave.Write(p, "{\"gold\":5}", 3, true), "write after fault");
+        T.Check(SafeSave.Read(p).payload == "{\"gold\":5}", "read after fault");
+
+        // 正式档损坏（截断 / 篡改）→ 自动回退 .bak
+        File.WriteAllText(p, "ZSAVE 1 v=3 crc=00000000 len=10\n{\"gold\":9}");
+        SaveData c = SafeSave.Read(p);
+        T.Check(c.ok && c.source == "backup" && c.recovered && c.payload == "{\"gold\":2}", "corrupt -> backup");
+        File.WriteAllText(p, "ZSAVE 1 v=3 crc=none len=99\n{\"go");
+        T.Check(SafeSave.Read(p).source == "backup", "truncated -> backup");
+        T.Check(SafeSave.Parse("garbage").error == "bad header", "garbage header");
+
+        // 坏正式档不会覆盖好备份
+        T.Check(SafeSave.Write(p, "{\"gold\":6}", 3, true), "write over corrupt");
+        T.Check(SafeSave.Parse(File.ReadAllText(p + ".bak")).payload == "{\"gold\":2}", "good bak kept");
+
+        // 正式档与备份都丢了，只剩通过校验的 tmp
+        File.Delete(p); File.Delete(p + ".bak");
+        File.WriteAllText(p + ".tmp", "ZSAVE 1 v=4 crc=" + Checksum.Crc32Hex("x") + " len=1\nx");
+        SaveData tt = SafeSave.Read(p);
+        T.Check(tt.ok && tt.source == "temp" && tt.version == 4, "temp recovery");
+        SafeSave.Delete(p);
+        T.Check(!SafeSave.Read(p).ok && !SafeSave.Exists(p), "deleted");
+
+        // 原始文本模式
+        string s = AppPaths.File("raw.json");
+        T.Check(SafeSave.WriteText(s, "{\"a\":1}"), "raw write");
+        T.Check(SafeSave.WriteText(s, "{\"a\":2}"), "raw write2");
+        File.WriteAllText(s, "{\"a\":");
+        SaveData rr = SafeSave.ReadText(s, (string x) => x.EndsWith("}"));
+        T.Check(rr.ok && rr.source == "backup" && rr.payload == "{\"a\":1}", "raw invalid -> backup");
+        T.Check(SafeSave.ReadText(s, null).payload == "{\"a\":", "raw no validator");
+    }
+}

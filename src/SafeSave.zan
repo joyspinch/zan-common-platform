@@ -1,0 +1,183 @@
+using System;
+using System.IO;
+
+namespace Platform;
+
+// 一次读取的结果。
+public class SaveData {
+    public bool ok;
+    public string payload;   // 正文（不含信封头）
+    public int version;      // 写入时的存档版本号；原始文本模式为 0
+    public string source;    // "main" / "backup" / "temp" / ""
+    public string error;     // 失败原因（读不到任何有效副本时）
+    public bool recovered;   // true = 正式档坏了 / 缺失，从备份或临时档恢复
+
+    public SaveData() {
+        this.ok = false; this.payload = ""; this.version = 0; this.source = ""; this.error = ""; this.recovered = false;
+    }
+}
+
+// 原子存档：
+//   1. 写 <path>.tmp 并 fsync；
+//   2. 若旧正式档有效，复制为 <path>.bak.tmp → fsync → Move 为 <path>.bak；
+//   3. Move(<path>.tmp, <path>) 直接覆盖（POSIX rename / Windows MoveFileExW REPLACE_EXISTING），
+//      **从不先 Delete 正式档**——任一时刻崩溃，磁盘上总有一份完整的旧档或新档。
+// 信封格式（Write/Read）：首行 "ZSAVE 1 v=<版本> crc=<crc32|none> len=<字节数>"，其后是正文。
+// 原始格式（WriteText/ReadText）：不加头，适合要手改的 JSON 设置文件。
+public class SafeSave {
+    public static string lastError = "";
+
+    // 仅供测试：>0 时在第 N 步后抛异常，模拟断电/崩溃（1=写完 tmp，2=写完 bak，3=Move 之前）。
+    public static int FaultStep = 0;
+
+    // ---- 信封模式 ----
+
+    public static bool Write(string path, string payload, int version, bool withChecksum) {
+        string body = payload == null ? "" : payload;
+        string crc = withChecksum ? Checksum.Crc32Hex(body) : "none";
+        string head = "ZSAVE 1 v=" + Convert.ToString(version) + " crc=" + crc + " len=" + Convert.ToString(body.Length) + "\n";
+        return SafeSave.Commit(path, head + body, true);
+    }
+
+    public static bool Write(string path, string payload, int version) {
+        return SafeSave.Write(path, payload, version, true);
+    }
+
+    // 依次尝试 正式档 → .bak → .tmp（tmp 只在校验通过时采用），返回第一份有效的。
+    public static SaveData Read(string path) {
+        SaveData r = SafeSave.ParseFile(path);
+        if (r.ok) { r.source = "main"; return r; }
+        string mainErr = r.error;
+        SaveData b = SafeSave.ParseFile(path + ".bak");
+        if (b.ok) { b.source = "backup"; b.recovered = true; return b; }
+        SaveData t = SafeSave.ParseFile(path + ".tmp");
+        if (t.ok && t.payload != null) {
+            // tmp 必须带校验和才可信（无校验的 tmp 可能是写了一半）。
+            string txt = SafeSave.ReadAll(path + ".tmp");
+            if (txt != null && txt.IndexOf(" crc=none ") < 0) { t.source = "temp"; t.recovered = true; return t; }
+        }
+        SaveData none = new SaveData();
+        none.error = mainErr == "" ? "no save" : mainErr;
+        return none;
+    }
+
+    // 校验一份信封文本；ok=false 时 error 给出原因。
+    public static SaveData Parse(string text) {
+        SaveData r = new SaveData();
+        if (text == null) { r.error = "missing"; return r; }
+        int nl = text.IndexOf("\n");
+        if (nl < 0 || !text.StartsWith("ZSAVE ")) { r.error = "bad header"; return r; }
+        string head = text.Substring(0, nl);
+        string body = text.Substring(nl + 1);
+        List<string> parts = head.Split(' ');
+        string crc = "";
+        int len = -1;
+        int ver = 0;
+        for (int i = 0; i < parts.Count; i = i + 1) {
+            string p = parts[i];
+            if (p.StartsWith("v=")) { ver = SafeSave.ToInt(p.Substring(2), -1); }
+            else if (p.StartsWith("crc=")) { crc = p.Substring(4); }
+            else if (p.StartsWith("len=")) { len = SafeSave.ToInt(p.Substring(4), -1); }
+        }
+        if (len < 0 || ver < 0) { r.error = "bad header"; return r; }
+        if (body.Length != len) { r.error = "truncated"; return r; }
+        if (crc != "none" && Checksum.Crc32Hex(body) != crc) { r.error = "checksum mismatch"; return r; }
+        r.ok = true;
+        r.payload = body;
+        r.version = ver;
+        return r;
+    }
+
+    // ---- 原始文本模式 ----
+
+    public static bool WriteText(string path, string content) {
+        return SafeSave.Commit(path, content == null ? "" : content, false);
+    }
+
+    // valid 为 null 时只要文件可读就采用；否则正式档不通过 valid 时退到 .bak。
+    public static SaveData ReadText(string path, Func<string, bool> valid) {
+        SaveData r = new SaveData();
+        string m = SafeSave.ReadAll(path);
+        if (m != null && (valid == null || valid(m))) { r.ok = true; r.payload = m; r.source = "main"; return r; }
+        string b = SafeSave.ReadAll(path + ".bak");
+        if (b != null && (valid == null || valid(b))) { r.ok = true; r.payload = b; r.source = "backup"; r.recovered = true; return r; }
+        r.error = m == null ? "missing" : "invalid";
+        return r;
+    }
+
+    public static bool Exists(string path) {
+        return File.Exists(path) || File.Exists(path + ".bak");
+    }
+
+    // 删掉正式档、备份与残留临时档。
+    public static void Delete(string path) {
+        SafeSave.TryDelete(path);
+        SafeSave.TryDelete(path + ".bak");
+        SafeSave.TryDelete(path + ".tmp");
+        SafeSave.TryDelete(path + ".bak.tmp");
+    }
+
+    // ---- 内部 ----
+
+    static bool Commit(string path, string data, bool envelope) {
+        string tmp = path + ".tmp";
+        try {
+            string dir = Path.GetDirectoryName(path);
+            if (dir != null && dir != "" && !Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
+            File.WriteAllText(tmp, data);
+            File.FlushToDisk(tmp);
+            SafeSave.Fault(1);
+            if (File.Exists(path)) {
+                // 只把"有效的"旧档转成备份，避免坏档覆盖好备份。
+                bool keep = true;
+                if (envelope) { keep = SafeSave.Parse(SafeSave.ReadAll(path)).ok; }
+                if (keep) {
+                    string bt = path + ".bak.tmp";
+                    File.Copy(path, bt);
+                    File.FlushToDisk(bt);
+                    File.Move(bt, path + ".bak");
+                }
+            }
+            SafeSave.Fault(2);
+            SafeSave.Fault(3);
+            File.Move(tmp, path);
+            SafeSave.lastError = "";
+            return true;
+        } catch (Exception e) {
+            SafeSave.lastError = e.Message;
+            return false;
+        }
+    }
+
+    static void Fault(int step) {
+        if (SafeSave.FaultStep == step) { throw new IOException("SafeSave simulated fault at step " + Convert.ToString(step)); }
+    }
+
+    static SaveData ParseFile(string path) {
+        string t = SafeSave.ReadAll(path);
+        if (t == null) { SaveData r = new SaveData(); r.error = "missing"; return r; }
+        return SafeSave.Parse(t);
+    }
+
+    static string ReadAll(string path) {
+        if (!File.Exists(path)) { return null; }
+        try { return File.ReadAllText(path); } catch (Exception e) { return null; }
+    }
+
+    static void TryDelete(string path) {
+        if (File.Exists(path)) {
+            try { File.Delete(path); } catch (Exception e) { }
+        }
+    }
+
+    static int ToInt(string s, int dflt) {
+        if (s == null || s.Length == 0) { return dflt; }
+        int v = 0;
+        for (int i = 0; i < s.Length; i = i + 1) {
+            int b = (int)s[i] & 255;
+            if (b < 48 || b > 57) { return dflt; }
+            v = v * 10 + (b - 48);
+        }
+        return v;
+    }
+}

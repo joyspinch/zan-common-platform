@@ -1,0 +1,142 @@
+using System;
+using System.IO;
+
+namespace Platform;
+
+// 用户数据目录（存档 / 设置 / 日志都放这里，绝不写安装目录）。
+//   Windows: %APPDATA%\<Studio>\<Game>
+//   macOS:   ~/Library/Application Support/<Game>
+//   Linux:   $XDG_DATA_HOME/<Game>，未设置时 ~/.local/share/<Game>
+// 环境变量 ZAN_DATA_DIR 可整体覆盖根目录（测试 / 便携版 / 排障用）。
+// 用法：启动时调一次 AppPaths.Init("MyStudio", "MyGame")；之后 Root()/Saves()/Logs()/File(...)。
+public class AppPaths {
+    static string studio = "ZanGames";
+    static string game = "Game";
+    static string root = null;
+
+    public static void Init(string studioName, string gameName) {
+        AppPaths.studio = AppPaths.Clean(studioName, "ZanGames");
+        AppPaths.game = AppPaths.Clean(gameName, "Game");
+        AppPaths.root = null;
+    }
+
+    public static string Studio() { return AppPaths.studio; }
+    public static string GameName() { return AppPaths.game; }
+
+    // 当前系统名：windows / macos / linux（其他按 linux 处理）。
+    public static string Os() {
+        #if WINDOWS
+        return "windows";
+        #elif MACOS
+        return "macos";
+        #else
+        return "linux";
+        #endif
+    }
+
+    // 纯函数：给定系统与环境值，算出根目录（不碰磁盘，便于测试三平台规则）。
+    // appdata / home / xdg 为空串表示未设置。
+    public static string Compute(string os, string appdata, string home, string xdg, string studioName, string gameName) {
+        string s = AppPaths.Clean(studioName, "ZanGames");
+        string g = AppPaths.Clean(gameName, "Game");
+        if (os == "windows") {
+            string b = appdata;
+            if (AppPaths.Empty(b)) {
+                b = AppPaths.Empty(home) ? "" : AppPaths.Join(AppPaths.Join(home, "AppData"), "Roaming");
+            }
+            if (AppPaths.Empty(b)) { return ""; }
+            return AppPaths.Join(AppPaths.Join(b, s), g);
+        }
+        if (os == "macos") {
+            if (AppPaths.Empty(home)) { return ""; }
+            return AppPaths.Join(AppPaths.Join(AppPaths.Join(home, "Library"), "Application Support"), g);
+        }
+        string bx = xdg;
+        // XDG 规范：相对路径的 XDG_DATA_HOME 无效，应忽略。
+        if (!AppPaths.Empty(bx) && !(bx.StartsWith("/"))) { bx = ""; }
+        if (AppPaths.Empty(bx)) {
+            if (AppPaths.Empty(home)) { return ""; }
+            bx = AppPaths.Join(AppPaths.Join(home, ".local"), "share");
+        }
+        return AppPaths.Join(bx, g);
+    }
+
+    // 根目录（首次调用时创建）。
+    public static string Root() {
+        if (AppPaths.root != null) { return AppPaths.root; }
+        string r = AppPaths.Env("ZAN_DATA_DIR");
+        if (AppPaths.Empty(r)) {
+            r = AppPaths.Compute(AppPaths.Os(), AppPaths.Env("APPDATA"), AppPaths.Home(), AppPaths.Env("XDG_DATA_HOME"), AppPaths.studio, AppPaths.game);
+        }
+        if (AppPaths.Empty(r)) {
+            // 极端兜底：没有任何家目录信息时用临时目录，仍然不写安装目录。
+            r = AppPaths.Join(AppPaths.Join(Path.GetTempPath(), AppPaths.studio), AppPaths.game);
+        }
+        AppPaths.Ensure(r);
+        AppPaths.root = r;
+        return r;
+    }
+
+    // 根目录下的子目录（自动创建），如 Dir("saves")。
+    public static string Dir(string name) {
+        string d = AppPaths.Join(AppPaths.Root(), name);
+        AppPaths.Ensure(d);
+        return d;
+    }
+
+    public static string Saves() { return AppPaths.Dir("saves"); }
+    public static string Logs() { return AppPaths.Dir("logs"); }
+    public static string Cache() { return AppPaths.Dir("cache"); }
+
+    // 根目录下的文件路径（不创建文件），如 File("settings.json")。
+    public static string File(string name) { return AppPaths.Join(AppPaths.Root(), name); }
+    public static string SettingsFile() { return AppPaths.File("settings.json"); }
+    public static string SaveFile(string slot) { return AppPaths.Join(AppPaths.Saves(), AppPaths.Clean(slot, "slot") + ".sav"); }
+
+    public static void Ensure(string dir) {
+        if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
+    }
+
+    static string Home() {
+        #if WINDOWS
+        string h = AppPaths.Env("USERPROFILE");
+        if (!AppPaths.Empty(h)) { return h; }
+        #endif
+        return AppPaths.Env("HOME");
+    }
+
+    static string Env(string k) {
+        string v = Environment.GetEnvironmentVariable(k);
+        return v == null ? "" : v;
+    }
+
+    static bool Empty(string s) { return s == null || s.Length == 0; }
+
+    static string Join(string a, string b) {
+        if (AppPaths.Empty(a)) { return b; }
+        int last = (int)a[a.Length - 1] & 255;
+        if (last == 47 || last == 92) { return a + b; }
+        #if WINDOWS
+        return a + "\\" + b;
+        #else
+        return a + "/" + b;
+        #endif
+    }
+
+    // 目录名清洗：去掉路径分隔符与 Windows 非法字符，空则用缺省名。
+    public static string Clean(string s, string dflt) {
+        if (s == null) { return dflt; }
+        string o = "";
+        for (int i = 0; i < s.Length; i = i + 1) {
+            int b = (int)s[i] & 255;
+            if (b < 32 || b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124) {
+                o = o + "_";
+            } else {
+                o = o + s.Substring(i, 1);
+            }
+        }
+        o = o.Trim();
+        if (o == "" || o == "." || o == "..") { return dflt; }
+        return o;
+    }
+}

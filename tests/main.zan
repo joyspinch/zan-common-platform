@@ -1,0 +1,24 @@
+using System;
+using System.IO;
+using Platform;
+
+public class T {
+    public static int fails = 0;
+    public static int passes = 0;
+    public static void Check(bool c, string name) {
+        if (c) { T.passes = T.passes + 1; } else { T.fails = T.fails + 1; Console.WriteLine("FAIL " + name); }
+    }
+}
+
+public class Tests {
+    public static void Main() {
+        string tmp = Path.Combine(Path.GetTempPath(), "zan-platform-test-" + Convert.ToString(Environment.ProcessId));
+        Environment.SetEnvironmentVariable("ZAN_DATA_DIR", tmp);
+        AppPaths.Init("TestStudio", "TestGame");
+        PathTests.Run();
+        SaveTests.Run();
+        Console.WriteLine("passed " + Convert.ToString(T.passes) + ", failed " + Convert.ToString(T.fails));
+        Directory.DeleteRecursive(tmp);
+        if (T.fails > 0) { Environment.Exit(1); }
+    }
+}

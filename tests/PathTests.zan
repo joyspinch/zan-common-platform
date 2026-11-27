@@ -1,0 +1,21 @@
+using System;
+using System.IO;
+using Platform;
+
+public class PathTests {
+    public static void Run() {
+        T.Check(AppPaths.Compute("windows", "C:\\Users\\a\\AppData\\Roaming", "", "", "Studio", "Game") == "C:\\Users\\a\\AppData\\Roaming\\Studio\\Game" || AppPaths.Compute("windows", "C:\\Users\\a\\AppData\\Roaming", "", "", "Studio", "Game") == "C:\\Users\\a\\AppData\\Roaming/Studio/Game", "win appdata");
+        T.Check(AppPaths.Compute("macos", "", "/Users/a", "", "Studio", "Game").EndsWith("Library/Application Support/Game"), "mac path");
+        T.Check(AppPaths.Compute("macos", "", "/Users/a", "", "Studio", "Game").StartsWith("/Users/a/"), "mac home");
+        T.Check(AppPaths.Compute("linux", "", "/home/a", "/data/x", "Studio", "Game") == "/data/x/Game", "linux xdg");
+        T.Check(AppPaths.Compute("linux", "", "/home/a", "", "Studio", "Game") == "/home/a/.local/share/Game", "linux default");
+        T.Check(AppPaths.Compute("linux", "", "/home/a", "rel/dir", "Studio", "Game") == "/home/a/.local/share/Game", "linux relative xdg ignored");
+        T.Check(AppPaths.Clean("a/b:c", "x") == "a_b_c", "clean");
+        T.Check(AppPaths.Clean("..", "x") == "x", "clean dotdot");
+        string root = AppPaths.Root();
+        T.Check(Directory.Exists(root), "root created");
+        T.Check(Directory.Exists(AppPaths.Saves()), "saves created");
+        T.Check(AppPaths.SettingsFile().StartsWith(root), "settings under root");
+        Console.WriteLine("os=" + AppPaths.Os() + " real-root=" + AppPaths.Compute(AppPaths.Os(), "" + Environment.GetEnvironmentVariable("APPDATA"), "" + Environment.GetEnvironmentVariable("HOME"), "" + Environment.GetEnvironmentVariable("XDG_DATA_HOME"), "Studio", "Game"));
+    }
+}
