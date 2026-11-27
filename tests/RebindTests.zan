@@ -1,0 +1,76 @@
+using System;
+using System.Collections.Generic;
+using Game.Foundation;
+using Platform;
+
+public class RebindTests {
+    public static void Run() {
+        string p = AppPaths.File("rebind.json");
+        SafeSave.Delete(p);
+        Settings s = SettingsTests.Make(p);
+        s.Load();
+        InputMap map = new InputMap();
+        s.ApplyInput(map);
+        KeyRebind kr = new KeyRebind(s, map);
+
+        Tst.Check(kr.Feed(Vk.Space) == KeyRebind.Idle, "idle feed");
+        kr.Begin("jump", 0);
+        Tst.Check(kr.Listening(), "listening");
+        Tst.Check(kr.Feed(Vk.Letter("j")) == KeyRebind.Bound && !kr.Listening(), "bound");
+        Tst.Check(s.Keys("jump")[0] == 74 && s.Keys("jump")[1] == Vk.W, "slot0 replaced");
+        map.ProcessKey(74, true);
+        Tst.Check(map.Down("jump"), "map updated");
+        map.ProcessKey(74, false);
+        Tst.Check(SettingsTests.Make(p).Load(), "autosaved");
+
+        // 取消
+        kr.Begin("jump", 0);
+        Tst.Check(kr.Feed(Vk.Escape) == KeyRebind.Cancelled && s.Keys("jump")[0] == 74, "cancel");
+
+        // 冲突：Swap —— 把 left 的主键设成 D（right 占用），right 换成 left 的旧键 A
+        kr.Begin("left", 0);
+        Tst.Check(kr.Feed(Vk.D) == KeyRebind.Bound, "swap bound");
+        Tst.Check(kr.conflicts.Count == 1 && kr.conflicts[0] == "right", "conflict reported");
+        Tst.Check(s.Keys("left")[0] == Vk.D && s.Keys("right")[0] == Vk.A, "swapped");
+        Tst.Check(kr.AllConflicts().Count == 0, "no conflicts after swap");
+
+        // 冲突：Reject
+        kr.policy = KeyRebind.Reject;
+        kr.Begin("left", 0);
+        Tst.Check(kr.Feed(Vk.Right) == KeyRebind.Rejected && kr.Listening(), "reject keeps listening");
+        kr.Cancel();
+
+        // 冲突：Steal
+        kr.policy = KeyRebind.Steal;
+        kr.Begin("jump", 1);
+        Tst.Check(kr.Feed(Vk.Left) == KeyRebind.Bound, "steal bound");
+        Tst.Check(s.Keys("left").IndexOf(Vk.Left) < 0 && s.Keys("jump")[1] == Vk.Left, "stolen");
+
+        // Allow → 全表冲突检测能查出来
+        kr.policy = KeyRebind.Allow;
+        kr.Begin("pause", 0);
+        kr.Feed(Vk.D);
+        List<string> all = kr.AllConflicts();
+        Tst.Check(all.Count == 1 && all[0] == "left|pause|D", "all conflicts");
+
+        // 保留键
+        kr.reserved.Add(Vk.F1);
+        kr.Begin("jump", 0);
+        Tst.Check(kr.Feed(Vk.F1) == KeyRebind.Rejected, "reserved");
+        kr.Cancel();
+
+        // 同一个键 → Unchanged
+        kr.Begin("jump", 0);
+        Tst.Check(kr.Feed(74) == KeyRebind.Unchanged, "unchanged");
+
+        // 恢复默认
+        kr.ResetAction("left");
+        Tst.Check(s.Keys("left")[0] == Vk.A && s.Keys("left")[1] == Vk.Left, "reset action");
+        kr.ResetAll();
+        Tst.Check(s.Keys("jump")[0] == Vk.Space && s.Keys("pause")[0] == Vk.Escape, "reset all");
+        map.ProcessKey(Vk.Space, true);
+        Tst.Check(map.Down("jump"), "map reset");
+        Tst.Check(KeyNames.Id(Vk.Space) == "Space" && KeyNames.Parse("F12") == Vk.F12 && KeyNames.Parse("Key250") == 250 && KeyNames.Parse("A") == 65, "key names");
+        SafeSave.Delete(p);
+    }
+}

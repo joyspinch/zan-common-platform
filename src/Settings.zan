@@ -1,0 +1,386 @@
+using System;
+using System.IO;
+using System.Json;
+using System.Collections.Generic;
+using Game.Foundation;
+
+namespace Platform;
+
+// 一个动作的按键列表（VK 码，见 Keys）。
+public class ActionKeys {
+    public string action;
+    public List<int> keys;
+    public ActionKeys(string action) { this.action = action; this.keys = new List<int>(); }
+    public ActionKeys Copy() {
+        ActionKeys c = new ActionKeys(this.action);
+        for (int i = 0; i < this.keys.Count; i = i + 1) { c.keys.Add(this.keys[i]); }
+        return c;
+    }
+}
+
+// 持久化设置：显示、四路音量、语言、按键绑定 + 游戏自定义键值。
+// 存到 AppPaths.SettingsFile()（JSON，可手改），原子写 + .bak 回退，带版本迁移。
+//
+//   Settings s = new Settings(AppPaths.SettingsFile());
+//   s.DefaultBinding("jump", Keys.Space, Keys.W);   // 先登记默认绑定
+//   s.Load();                                       // 再读盘（缺失/损坏时用默认值）
+//   s.ApplyAudio(bus); s.ApplyInput(host.Input()); Display.Apply(host, s);
+public class Settings {
+    // 当前文件格式版本。改格式时 +1，并在 MigrateBuiltin 里加一段迁移。
+    public const int CurrentVersion = 2;
+
+    public int version;
+    // 显示
+    public int windowMode;   // Display.Windowed / Borderless / Exclusive
+    public int width;        // 窗口模式 / 独占全屏的分辨率（逻辑像素）
+    public int height;
+    public int monitor;      // 显示器下标（Display.Monitors()）
+    public bool vsync;
+    public int fpsCap;       // 0 = 不限（跟随显示刷新）
+    // 音频（0..1）
+    public double master;
+    public double music;
+    public double sfx;
+    public double voice;
+    public bool muted;
+    // 语言："" = 跟随系统 / 源语言
+    public string language;
+    // 按键
+    public List<ActionKeys> bindings;
+    public List<ActionKeys> defaults;
+    // 游戏自定义（字符串键值）
+    public List<string> extraKeys;
+    public List<string> extraVals;
+
+    public string path;
+    public string lastError;
+    public bool recovered;     // 本次 Load 从 .bak 恢复
+    public bool fresh;         // 本次 Load 没有文件，用的默认值
+    public int loadedVersion;  // 文件里的原始版本号（迁移前）
+
+    // 游戏侧迁移钩子：在内置迁移之后、解析之前调用；root["version"] 是文件原始版本。
+    // 注意：改已有键要用 root.Set(...)；JsonValue.Put 是追加且"首键胜"，对已有键无效。
+    public Action<JsonValue> onMigrate;
+
+    public Settings(string path) {
+        this.path = path;
+        this.bindings = new List<ActionKeys>();
+        this.defaults = new List<ActionKeys>();
+        this.extraKeys = new List<string>();
+        this.extraVals = new List<string>();
+        this.onMigrate = null;
+        this.lastError = "";
+        this.ResetAll();
+    }
+
+    // 恢复全部默认（含按键）。
+    public void ResetAll() {
+        this.version = Settings.CurrentVersion;
+        this.ResetDisplay();
+        this.ResetAudio();
+        this.language = "";
+        this.ResetBindings();
+        this.extraKeys.Clear();
+        this.extraVals.Clear();
+    }
+
+    public void ResetDisplay() {
+        this.windowMode = 0; this.width = 1280; this.height = 720; this.monitor = 0; this.vsync = true; this.fpsCap = 0;
+    }
+
+    public void ResetAudio() {
+        this.master = 1.0; this.music = 0.8; this.sfx = 1.0; this.voice = 1.0; this.muted = false;
+    }
+
+    // ---- 按键 ----
+
+    public void DefaultBinding(string action, int k1) { this.DefaultKeys(action).keys.Add(k1); this.ResetBinding(action); }
+    public void DefaultBinding(string action, int k1, int k2) { ActionKeys a = this.DefaultKeys(action); a.keys.Add(k1); a.keys.Add(k2); this.ResetBinding(action); }
+
+    ActionKeys DefaultKeys(string action) {
+        int i = Settings.Find(this.defaults, action);
+        if (i >= 0) { this.defaults[i].keys.Clear(); return this.defaults[i]; }
+        ActionKeys a = new ActionKeys(action);
+        this.defaults.Add(a);
+        return a;
+    }
+
+    // 已登记的动作名（按登记顺序）。
+    public List<string> Actions() {
+        List<string> r = new List<string>();
+        for (int i = 0; i < this.defaults.Count; i = i + 1) { r.Add(this.defaults[i].action); }
+        for (int i = 0; i < this.bindings.Count; i = i + 1) {
+            if (Settings.Find(this.defaults, this.bindings[i].action) < 0) { r.Add(this.bindings[i].action); }
+        }
+        return r;
+    }
+
+    public List<int> Keys(string action) {
+        int i = Settings.Find(this.bindings, action);
+        if (i >= 0) { return this.bindings[i].keys; }
+        return new List<int>();
+    }
+
+    public List<int> DefaultKeysOf(string action) {
+        int i = Settings.Find(this.defaults, action);
+        if (i >= 0) { return this.defaults[i].keys; }
+        return new List<int>();
+    }
+
+    public void SetKeys(string action, List<int> keys) {
+        int i = Settings.Find(this.bindings, action);
+        ActionKeys a = null;
+        if (i >= 0) { a = this.bindings[i]; a.keys.Clear(); } else { a = new ActionKeys(action); this.bindings.Add(a); }
+        for (int k = 0; k < keys.Count; k = k + 1) {
+            if (a.keys.IndexOf(keys[k]) < 0) { a.keys.Add(keys[k]); }
+        }
+    }
+
+    // 把某动作第 slot 个键（0 主键、1 副键…）设为 key；slot 超出则追加。
+    public void SetKey(string action, int slot, int key) {
+        List<int> cur = new List<int>();
+        List<int> old = this.Keys(action);
+        for (int i = 0; i < old.Count; i = i + 1) { cur.Add(old[i]); }
+        if (slot >= 0 && slot < cur.Count) { cur[slot] = key; } else { cur.Add(key); }
+        this.SetKeys(action, cur);
+    }
+
+    public void RemoveKey(string action, int key) {
+        int i = Settings.Find(this.bindings, action);
+        if (i < 0) { return; }
+        int j = this.bindings[i].keys.IndexOf(key);
+        if (j >= 0) { this.bindings[i].keys.RemoveAt(j); }
+    }
+
+    public void ResetBinding(string action) {
+        this.SetKeys(action, this.DefaultKeysOf(action));
+    }
+
+    public void ResetBindings() {
+        this.bindings.Clear();
+        for (int i = 0; i < this.defaults.Count; i = i + 1) { this.bindings.Add(this.defaults[i].Copy()); }
+    }
+
+    // 哪些动作用了这个键（except 除外）。
+    public List<string> ActionsUsing(int key, string except) {
+        List<string> r = new List<string>();
+        for (int i = 0; i < this.bindings.Count; i = i + 1) {
+            ActionKeys a = this.bindings[i];
+            if (a.action != except && a.keys.IndexOf(key) >= 0) { r.Add(a.action); }
+        }
+        return r;
+    }
+
+    static int Find(List<ActionKeys> list, string action) {
+        for (int i = 0; i < list.Count; i = i + 1) { if (list[i].action == action) { return i; } }
+        return -1;
+    }
+
+    // ---- 自定义键值 ----
+
+    public string Get(string key, string dflt) {
+        int i = this.extraKeys.IndexOf(key);
+        return i < 0 ? dflt : this.extraVals[i];
+    }
+
+    public int GetInt(string key, int dflt) {
+        string v = this.Get(key, "");
+        if (v == "") { return dflt; }
+        try { return Convert.ToInt32(v); } catch (Exception e) { return dflt; }
+    }
+
+    public void Set(string key, string val) {
+        int i = this.extraKeys.IndexOf(key);
+        if (i < 0) { this.extraKeys.Add(key); this.extraVals.Add(val); } else { this.extraVals[i] = val; }
+    }
+
+    public void SetInt(string key, int val) { this.Set(key, Convert.ToString(val)); }
+
+    // ---- 应用到引擎 ----
+
+    public void ApplyAudio(AudioBus bus) {
+        if (bus == null) { return; }
+        bus.SetMasterVolume(this.master);
+        bus.SetBgmVolume(this.music);
+        bus.SetSfxVolume(this.sfx);
+        bus.SetVoiceVolume(this.voice);
+        bus.SetMasterMuted(this.muted);
+    }
+
+    // 从 AudioBus 读回（游戏内滑条改了 bus 后调用，再 Save）。
+    public void CaptureAudio(AudioBus bus) {
+        if (bus == null) { return; }
+        this.master = bus.MasterVolume(); this.music = bus.BgmVolume(); this.sfx = bus.SfxVolume(); this.voice = bus.VoiceVolume();
+        this.muted = bus.IsMasterMuted();
+    }
+
+    // 有效音量 = master × 分路（静音为 0），给不用 AudioBus 的游戏（如 Kit.Sfx）直接乘到增益上。
+    public double MusicGain() { return this.muted ? 0.0 : this.master * this.music; }
+    public double SfxGain() { return this.muted ? 0.0 : this.master * this.sfx; }
+    public double VoiceGain() { return this.muted ? 0.0 : this.master * this.voice; }
+
+    // 用设置里的绑定替换 InputMap 中这些动作的全部按键绑定（其他动作不动）。
+    public void ApplyInput(InputMap map) {
+        if (map == null) { return; }
+        for (int i = 0; i < this.bindings.Count; i = i + 1) {
+            Settings.ApplyAction(map, this.bindings[i].action, this.bindings[i].keys);
+        }
+    }
+
+    public static void ApplyAction(InputMap map, string action, List<int> keys) {
+        for (int j = map.bindings.Count - 1; j >= 0; j = j - 1) {
+            if (map.bindings[j].Action() == action) { map.bindings.RemoveAt(j); }
+        }
+        map.EnsureAction(action);
+        for (int k = 0; k < keys.Count; k = k + 1) { map.BindKey(action, keys[k]); }
+        map.RefreshAction(action);
+    }
+
+    // ---- 读写 ----
+
+    public bool Save() {
+        bool ok = SafeSave.WriteText(this.path, this.ToJson());
+        this.lastError = ok ? "" : SafeSave.lastError;
+        return ok;
+    }
+
+    // 读盘；文件缺失 → 默认值（fresh=true）；正式档损坏 → .bak；都坏 → 默认值。返回是否读到文件。
+    public bool Load() {
+        this.recovered = false;
+        this.fresh = false;
+        SaveData d = SafeSave.ReadText(this.path, (string t) => Settings.IsJsonObject(t));
+        if (!d.ok) {
+            this.ResetAll();
+            this.fresh = true;
+            this.lastError = d.error;
+            return false;
+        }
+        this.recovered = d.recovered;
+        return this.FromJson(d.payload);
+    }
+
+    public static bool IsJsonObject(string t) {
+        try {
+            JsonValue v = JsonValue.Parse(t);
+            return v != null && v.IsObject();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public string ToJson() {
+        JsonValue root = JsonValue.NewObject();
+        root.PutInt("version", Settings.CurrentVersion);
+        JsonValue d = JsonValue.NewObject();
+        d.PutStr("mode", Display.ModeName(this.windowMode));
+        d.PutInt("width", this.width);
+        d.PutInt("height", this.height);
+        d.PutInt("monitor", this.monitor);
+        d.PutBool("vsync", this.vsync);
+        d.PutInt("fpsCap", this.fpsCap);
+        root.Put("display", d);
+        JsonValue a = JsonValue.NewObject();
+        a.PutDouble("master", this.master);
+        a.PutDouble("music", this.music);
+        a.PutDouble("sfx", this.sfx);
+        a.PutDouble("voice", this.voice);
+        a.PutBool("muted", this.muted);
+        root.Put("audio", a);
+        root.PutStr("language", this.language);
+        JsonValue b = JsonValue.NewObject();
+        for (int i = 0; i < this.bindings.Count; i = i + 1) {
+            JsonValue ks = JsonValue.NewArray();
+            for (int k = 0; k < this.bindings[i].keys.Count; k = k + 1) { ks.AppendStr(KeyNames.Id(this.bindings[i].keys[k])); }
+            b.Put(this.bindings[i].action, ks);
+        }
+        root.Put("bindings", b);
+        JsonValue x = JsonValue.NewObject();
+        for (int i = 0; i < this.extraKeys.Count; i = i + 1) { x.PutStr(this.extraKeys[i], this.extraVals[i]); }
+        root.Put("extra", x);
+        return root.PrettyToJson();
+    }
+
+    public bool FromJson(string text) {
+        JsonValue root = null;
+        try { root = JsonValue.Parse(text); } catch (Exception e) { root = null; }
+        if (root == null || !root.IsObject()) { this.ResetAll(); this.lastError = "invalid json"; return false; }
+        this.loadedVersion = root.Int("version", 1);
+        Settings.MigrateBuiltin(root);
+        if (this.onMigrate != null) { this.onMigrate(root); }
+        this.ResetAll();
+        JsonValue d = root.Get("display");
+        if (d != null && d.IsObject()) {
+            this.windowMode = Display.ModeFromName(d.Str("mode", "windowed"));
+            this.width = Settings.Clamp(d.Int("width", this.width), 320, 16384);
+            this.height = Settings.Clamp(d.Int("height", this.height), 200, 16384);
+            this.monitor = Settings.Clamp(d.Int("monitor", 0), 0, 64);
+            this.vsync = d.Bool("vsync", true);
+            this.fpsCap = Settings.Clamp(d.Int("fpsCap", 0), 0, 1000);
+        }
+        JsonValue a = root.Get("audio");
+        if (a != null && a.IsObject()) {
+            this.master = Settings.Unit(a.Double("master", this.master));
+            this.music = Settings.Unit(a.Double("music", this.music));
+            this.sfx = Settings.Unit(a.Double("sfx", this.sfx));
+            this.voice = Settings.Unit(a.Double("voice", this.voice));
+            this.muted = a.Bool("muted", false);
+        }
+        this.language = root.Str("language", "");
+        JsonValue b = root.Get("bindings");
+        if (b != null && b.IsObject()) {
+            for (int i = 0; i < b.Count(); i = i + 1) {
+                JsonValue ks = b.ValAt(i);
+                if (ks == null || !ks.IsArray()) { continue; }
+                List<int> keys = new List<int>();
+                for (int k = 0; k < ks.Count(); k = k + 1) {
+                    JsonValue kv = ks.At(k);
+                    int code = kv.IsString() ? KeyNames.Parse(kv.AsString("")) : kv.AsInt(0);
+                    if (code > 0) { keys.Add(code); }
+                }
+                // 不认识的动作也保留（可能是新版本加的），默认表里的动作覆盖默认。
+                this.SetKeys(b.KeyAt(i), keys);
+            }
+        }
+        JsonValue x = root.Get("extra");
+        if (x != null && x.IsObject()) {
+            for (int i = 0; i < x.Count(); i = i + 1) {
+                JsonValue v = x.ValAt(i);
+                if (v != null && v.IsString()) { this.Set(x.KeyAt(i), v.AsString("")); }
+            }
+        }
+        this.version = Settings.CurrentVersion;
+        this.lastError = "";
+        return true;
+    }
+
+    // 内置迁移链：逐版本把 root 改成当前格式。
+    // v1（早期平铺格式）：{"fullscreen":bool,"volume":0-100,"music":0-100,"lang":"zh","keys":{"jump":32}}
+    public static void MigrateBuiltin(JsonValue root) {
+        int v = root.Int("version", 1);
+        if (v < 2) {
+            JsonValue d = JsonValue.NewObject();
+            d.PutStr("mode", root.Bool("fullscreen", false) ? "borderless" : "windowed");
+            root.Set("display", d);
+            JsonValue a = JsonValue.NewObject();
+            a.PutDouble("master", root.Int("volume", 100) / 100.0);
+            a.PutDouble("music", root.Int("music", 80) / 100.0);
+            root.Set("audio", a);
+            if (root.Has("lang")) { root.Set("language", JsonValue.NewStr(root.Str("lang", ""))); }
+            JsonValue keys = root.Get("keys");
+            if (keys != null && keys.IsObject()) {
+                JsonValue b = JsonValue.NewObject();
+                for (int i = 0; i < keys.Count(); i = i + 1) {
+                    JsonValue arr = JsonValue.NewArray();
+                    arr.AppendInt(keys.ValAt(i).AsInt(0));
+                    b.Set(keys.KeyAt(i), arr);
+                }
+                root.Set("bindings", b);
+            }
+            v = 2;
+        }
+        // if (v < 3) { ...下一次改格式写在这里... v = 3; }
+    }
+
+    static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    static double Unit(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+}

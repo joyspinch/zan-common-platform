@@ -1,0 +1,39 @@
+using System;
+using System.Collections.Generic;
+using Platform;
+
+public class DisplayTests {
+    public static void Run() {
+        Tst.Check(Display.ModeFromName(Display.ModeName(Display.Borderless)) == Display.Borderless, "mode names");
+        Tst.Check(Display.ModeFromName("garbage") == Display.Windowed, "mode default");
+        List<VideoMode> raw = new List<VideoMode>();
+        raw.Add(new VideoMode(1280, 720, 60)); raw.Add(new VideoMode(1920, 1080, 60)); raw.Add(new VideoMode(1920, 1080, 144));
+        raw.Add(new VideoMode(640, 400, 60)); raw.Add(new VideoMode(2560, 1440, 60));
+        List<VideoMode> d = Display.Dedupe(raw);
+        Tst.Check(d.Count == 3 && d[0].width == 2560 && d[1].refresh == 144 && d[2].width == 1280, "dedupe/sort");
+        // 真实显示器枚举（无窗口也可调用）
+        List<MonitorInfo> ms = Display.Monitors();
+        Tst.Check(ms.Count >= 1 && ms[0].width > 0, "monitors");
+        for (int i = 0; i < ms.Count; i = i + 1) {
+            Console.WriteLine("monitor " + Convert.ToString(i) + ": " + ms[i].name + " " + Convert.ToString(ms[i].width) + "x" + Convert.ToString(ms[i].height) + " @" + Convert.ToString(ms[i].refresh) + (ms[i].primary ? " primary" : ""));
+        }
+        List<VideoMode> modes = Display.Modes(0);
+        Tst.Check(modes.Count >= 1, "modes");
+        string ml = "";
+        for (int i = 0; i < modes.Count && i < 8; i = i + 1) { ml = ml + modes[i].Label() + "  "; }
+        Console.WriteLine("modes: " + ml);
+        Tst.Check(Display.WindowSizes(0).Count >= 1, "window sizes");
+
+        // 帧率限制器：60fps 下 30 帧应约 500ms
+        FrameLimiter fl = new FrameLimiter(60);
+        long t0 = Stopwatch.GetMicroseconds();
+        for (int i = 0; i < 31; i = i + 1) { fl.Wait(); }
+        double ms30 = (double)(Stopwatch.GetMicroseconds() - t0) / 1000.0;
+        Console.WriteLine("limiter 60fps x30 = " + Convert.ToString((int)ms30) + "ms (ideal 500)");
+        Tst.Check(ms30 > 480 && ms30 < 540, "limiter accuracy");
+        FrameLimiter un = new FrameLimiter(0);
+        long t1 = Stopwatch.GetMicroseconds();
+        for (int i = 0; i < 100; i = i + 1) { un.Wait(); }
+        Tst.Check(Stopwatch.GetMicroseconds() - t1 < 20000, "unlimited no wait");
+    }
+}

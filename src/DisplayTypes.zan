@@ -1,0 +1,27 @@
+using System;
+
+namespace Platform;
+
+public class MonitorInfo {
+    public int index;
+    public string name;
+    public int x;
+    public int y;
+    public int width;      // 当前桌面分辨率（macOS 为点，Windows/Linux 为像素）
+    public int height;
+    public double refresh;
+    public bool primary;
+    public MonitorInfo() { this.name = ""; }
+}
+
+public class VideoMode {
+    public int width;
+    public int height;
+    public double refresh;
+    public VideoMode(int w, int h, double r) { this.width = w; this.height = h; this.refresh = r; }
+    public string Label() {
+        string s = Convert.ToString(this.width) + "×" + Convert.ToString(this.height);
+        if (this.refresh > 0) { s = s + " @" + Convert.ToString((int)Math.Round(this.refresh)) + "Hz"; }
+        return s;
+    }
+}

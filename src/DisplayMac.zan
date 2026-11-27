@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+
+namespace Platform;
+
+#if MACOS
+// macOS：objc runtime（libobjc 总能链接）+ CoreGraphics/CoreFoundation（运行期 dlopen + 委托调用，
+// 不依赖 Gui 驱动是否把框架带进链接）。所有调用都是"标量参数 / 标量返回"，不传结构体，arm64 与 x64 ABI 一致。
+public class ObjC {
+    [DllImport("objc", EntryPoint = "objc_getClass")]
+    public static extern nint Class(string name);
+    [DllImport("objc", EntryPoint = "sel_registerName")]
+    public static extern nint Sel(string name);
+    [DllImport("objc", EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint obj, nint sel);
+    [DllImport("objc", EntryPoint = "objc_msgSend")]
+    public static extern nint SendP(nint obj, nint sel, nint a);
+    [DllImport("objc", EntryPoint = "objc_msgSend")]
+    public static extern long SendL(nint obj, nint sel);
+    [DllImport("objc", EntryPoint = "objc_msgSend")]
+    public static extern void SendVL(nint obj, nint sel, long a);
+}
+
+public delegate int CgListFn(int max, nint ids, nint count);
+public delegate uint CgMainFn();
+public delegate long CgIdLongFn(uint id);
+public delegate nint CgIdPtrFn(uint id);
+public delegate nint CgIdPtrPtrFn(uint id, nint options);
+public delegate long CgPtrLongFn(nint p);
+public delegate double CgPtrDoubleFn(nint p);
+public delegate void CgPtrVoidFn(nint p);
+public delegate nint CfIndexFn(nint arr, long i);
+
+public class CG {
+    static bool loaded = false;
+    public static CgListFn GetActiveDisplayList;
+    public static CgMainFn MainDisplayID;
+    public static CgIdLongFn PixelsWide;
+    public static CgIdLongFn PixelsHigh;
+    public static CgIdPtrFn CopyDisplayMode;
+    public static CgIdPtrPtrFn CopyAllDisplayModes;
+    public static CgPtrLongFn ModeWidth;
+    public static CgPtrLongFn ModeHeight;
+    public static CgPtrDoubleFn ModeRefresh;
+    public static CgPtrVoidFn ModeRelease;
+    public static CgPtrLongFn ArrayCount;
+    public static CfIndexFn ArrayAt;
+    public static CgPtrVoidFn Release;
+
+    // 加载失败返回 false（理论上不会：两个框架是 macOS 系统组成部分）。
+    public static bool Load() {
+        if (CG.loaded) { return CG.MainDisplayID != null; }
+        CG.loaded = true;
+        nint cg = Interop.Load("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+        nint cf = Interop.Load("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+        if (cg == 0 || cf == 0) { return false; }
+        nint[] f = new nint[] {
+            Interop.Symbol(cg, "CGGetActiveDisplayList"), Interop.Symbol(cg, "CGMainDisplayID"),
+            Interop.Symbol(cg, "CGDisplayPixelsWide"), Interop.Symbol(cg, "CGDisplayPixelsHigh"),
+            Interop.Symbol(cg, "CGDisplayCopyDisplayMode"), Interop.Symbol(cg, "CGDisplayCopyAllDisplayModes"),
+            Interop.Symbol(cg, "CGDisplayModeGetWidth"), Interop.Symbol(cg, "CGDisplayModeGetHeight"),
+            Interop.Symbol(cg, "CGDisplayModeGetRefreshRate"), Interop.Symbol(cg, "CGDisplayModeRelease"),
+            Interop.Symbol(cf, "CFArrayGetCount"), Interop.Symbol(cf, "CFArrayGetValueAtIndex"), Interop.Symbol(cf, "CFRelease")
+        };
+        for (int i = 0; i < f.Length; i = i + 1) { if (f[i] == 0) { return false; } }
+        CG.GetActiveDisplayList = (CgListFn)f[0];
+        CG.MainDisplayID = (CgMainFn)f[1];
+        CG.PixelsWide = (CgIdLongFn)f[2];
+        CG.PixelsHigh = (CgIdLongFn)f[3];
+        CG.CopyDisplayMode = (CgIdPtrFn)f[4];
+        CG.CopyAllDisplayModes = (CgIdPtrPtrFn)f[5];
+        CG.ModeWidth = (CgPtrLongFn)f[6];
+        CG.ModeHeight = (CgPtrLongFn)f[7];
+        CG.ModeRefresh = (CgPtrDoubleFn)f[8];
+        CG.ModeRelease = (CgPtrVoidFn)f[9];
+        CG.ArrayCount = (CgPtrLongFn)f[10];
+        CG.ArrayAt = (CfIndexFn)f[11];
+        CG.Release = (CgPtrVoidFn)f[12];
+        return true;
+    }
+}
+
+public class DisplayMac {
+    const long MaskFullScreen = 16384;      // NSWindowStyleMaskFullScreen
+    const long BehaviorFullScreenPrimary = 128;
+    static int transition = 0;              // 发起切换后的若干帧内视为动画中
+
+    public static bool IsFullscreen(nint win) {
+        return (ObjC.SendL(win, ObjC.Sel("styleMask")) & DisplayMac.MaskFullScreen) != 0;
+    }
+
+    public static bool Transitioning() { return DisplayMac.transition > 0; }
+    public static void Tick() { if (DisplayMac.transition > 0) { DisplayMac.transition = DisplayMac.transition - 1; } }
+
+    // macOS 没有给普通 App 的独占全屏；Borderless = 原生全屏空间（toggleFullScreen:）。
+    public static int SetMode(nint win, int cur, int want) {
+        bool fs = DisplayMac.IsFullscreen(win);
+        bool wantFs = want != Display.Windowed;
+        if (wantFs) {
+            long cb = ObjC.SendL(win, ObjC.Sel("collectionBehavior"));
+            if ((cb & DisplayMac.BehaviorFullScreenPrimary) == 0) {
+                ObjC.SendVL(win, ObjC.Sel("setCollectionBehavior:"), cb | DisplayMac.BehaviorFullScreenPrimary);
+            }
+        }
+        if (fs != wantFs) {
+            ObjC.SendP(win, ObjC.Sel("toggleFullScreen:"), 0);
+            DisplayMac.transition = 120;
+        }
+        return wantFs ? Display.Borderless : Display.Windowed;
+    }
+
+    static List<uint> Ids() {
+        List<uint> r = new List<uint>();
+        if (!CG.Load()) { return r; }
+        nint buf = NativeMemory.Alloc(4 * 16);
+        nint cnt = NativeMemory.Alloc(8);
+        Marshal.WriteInt32(cnt, 0);
+        if (CG.GetActiveDisplayList(16, buf, cnt) == 0) {
+            int n = Marshal.ReadInt32(cnt);
+            for (int i = 0; i < n && i < 16; i = i + 1) { r.Add((uint)Marshal.ReadInt32(buf, i * 4)); }
+        }
+        NativeMemory.Free(buf);
+        NativeMemory.Free(cnt);
+        if (r.Count == 0) { r.Add(CG.MainDisplayID()); }
+        return r;
+    }
+
+    public static List<MonitorInfo> Monitors() {
+        List<MonitorInfo> r = new List<MonitorInfo>();
+        List<uint> ids = DisplayMac.Ids();
+        if (ids.Count == 0) { return r; }
+        uint main = CG.MainDisplayID();
+        for (int i = 0; i < ids.Count; i = i + 1) {
+            MonitorInfo m = new MonitorInfo();
+            m.index = i;
+            m.name = "Display " + Convert.ToString(i + 1);
+            m.width = (int)CG.PixelsWide(ids[i]);
+            m.height = (int)CG.PixelsHigh(ids[i]);
+            m.primary = ids[i] == main;
+            nint mode = CG.CopyDisplayMode(ids[i]);
+            if (mode != 0) { m.refresh = CG.ModeRefresh(mode); CG.ModeRelease(mode); }
+            r.Add(m);
+        }
+        return r;
+    }
+
+    public static List<VideoMode> Modes(int monitor) {
+        List<VideoMode> r = new List<VideoMode>();
+        List<uint> ids = DisplayMac.Ids();
+        if (ids.Count == 0) { return r; }
+        uint id = monitor >= 0 && monitor < ids.Count ? ids[monitor] : ids[0];
+        nint arr = CG.CopyAllDisplayModes(id, 0);
+        if (arr == 0) { return r; }
+        long n = CG.ArrayCount(arr);
+        for (long i = 0; i < n; i = i + 1) {
+            nint m = CG.ArrayAt(arr, i);
+            r.Add(new VideoMode((int)CG.ModeWidth(m), (int)CG.ModeHeight(m), CG.ModeRefresh(m)));
+        }
+        CG.Release(arr);
+        return r;
+    }
+}
+#endif

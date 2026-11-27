@@ -1,0 +1,8 @@
+{
+  "menu.start": "Start",
+  "hud.gold": "Gold: {0}",
+  "hud.pair": "{0} vs {1}, {{literal}}",
+  "greet": "Hello, {name}! Day {day}",
+  "key.Space": "Space",
+  "menu.quit": "Quit"
+}

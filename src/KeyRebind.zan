@@ -1,0 +1,133 @@
+using System;
+using System.Collections.Generic;
+using Game.Foundation;
+
+namespace Platform;
+
+// "按任意键绑定"流程：
+//   rebind.Begin("jump", 0);                    // 进入监听：下一个按键绑到 jump 的主键
+//   // 在 IGuiHostLoop.Event 里：
+//   if (kind == 4 && rebind.Listening()) { rebind.Feed(code); return; }   // 吞掉这次按键
+//   rebind.result / rebind.conflicts 给 UI 显示
+// 冲突策略：Swap（默认，把冲突动作的该键换成本动作的旧键）/ Steal（从冲突动作上摘掉）/ Reject / Allow。
+public class KeyRebind {
+    public const int Swap = 0;
+    public const int Steal = 1;
+    public const int Reject = 2;
+    public const int Allow = 3;
+
+    // Feed 的返回值
+    public const int Idle = 0;       // 没在监听
+    public const int Bound = 1;      // 已绑定
+    public const int Cancelled = 2;  // 按了取消键
+    public const int Rejected = 3;   // 冲突且策略为 Reject，或键被保留
+    public const int Unchanged = 4;  // 按的就是原来的键
+
+    public Settings settings;
+    public InputMap map;            // 可为 null（只改设置）
+    public int policy;
+    public int cancelKey;           // 默认 Esc；设 0 则 Esc 也可绑定
+    public List<int> reserved;      // 不允许绑定的键（如打开菜单的键）
+    public bool autoSave;
+
+    public string action;
+    public int slot;
+    public int result;
+    public List<string> conflicts;  // 最近一次绑定涉及的冲突动作
+
+    public KeyRebind(Settings settings, InputMap map) {
+        this.settings = settings;
+        this.map = map;
+        this.policy = KeyRebind.Swap;
+        this.cancelKey = Vk.Escape;
+        this.reserved = new List<int>();
+        this.autoSave = true;
+        this.action = "";
+        this.slot = 0;
+        this.result = KeyRebind.Idle;
+        this.conflicts = new List<string>();
+    }
+
+    public void Begin(string action, int slot) {
+        this.action = action;
+        this.slot = slot;
+        this.result = KeyRebind.Idle;
+        this.conflicts.Clear();
+    }
+
+    public bool Listening() { return this.action != ""; }
+
+    public void Cancel() { this.action = ""; this.result = KeyRebind.Cancelled; }
+
+    // 只查不改：key 现在被哪些别的动作占用。
+    public List<string> ConflictsFor(string action, int key) { return this.settings.ActionsUsing(key, action); }
+
+    // 喂一个按键码（kind==4 的按下事件）。
+    public int Feed(int key) {
+        if (!this.Listening()) { return KeyRebind.Idle; }
+        if (key <= 0) { return KeyRebind.Idle; }
+        string act = this.action;
+        if (this.cancelKey != 0 && key == this.cancelKey) { this.Cancel(); return this.result; }
+        if (this.reserved.IndexOf(key) >= 0) { this.result = KeyRebind.Rejected; return this.result; }
+        List<int> cur = this.settings.Keys(act);
+        int oldKey = this.slot < cur.Count ? cur[this.slot] : 0;
+        if (oldKey == key) { this.action = ""; this.result = KeyRebind.Unchanged; return this.result; }
+        this.conflicts = this.settings.ActionsUsing(key, act);
+        if (this.conflicts.Count > 0) {
+            if (this.policy == KeyRebind.Reject) { this.result = KeyRebind.Rejected; return this.result; }
+            for (int i = 0; i < this.conflicts.Count; i = i + 1) {
+                string other = this.conflicts[i];
+                if (this.policy == KeyRebind.Allow) { continue; }
+                if (this.policy == KeyRebind.Swap && oldKey > 0) {
+                    List<int> ok = this.settings.Keys(other);
+                    List<int> nk = new List<int>();
+                    for (int k = 0; k < ok.Count; k = k + 1) { nk.Add(ok[k] == key ? oldKey : ok[k]); }
+                    this.settings.SetKeys(other, nk);
+                } else {
+                    this.settings.RemoveKey(other, key);
+                }
+                this.Sync(other);
+            }
+        }
+        // 同一动作的其他槽位已有该键：先移除，避免重复。
+        this.settings.RemoveKey(act, key);
+        this.settings.SetKey(act, this.slot, key);
+        this.Sync(act);
+        this.action = "";
+        this.result = KeyRebind.Bound;
+        if (this.autoSave) { this.settings.Save(); }
+        return this.result;
+    }
+
+    public void ResetAction(string action) {
+        this.settings.ResetBinding(action);
+        this.Sync(action);
+        if (this.autoSave) { this.settings.Save(); }
+    }
+
+    public void ResetAll() {
+        this.settings.ResetBindings();
+        if (this.map != null) { this.settings.ApplyInput(this.map); }
+        if (this.autoSave) { this.settings.Save(); }
+    }
+
+    // 全表冲突检查：返回 "动作A|动作B|键ID" 形式的列表（同一个键绑到多个动作）。
+    public List<string> AllConflicts() {
+        List<string> r = new List<string>();
+        List<ActionKeys> b = this.settings.bindings;
+        for (int i = 0; i < b.Count; i = i + 1) {
+            for (int k = 0; k < b[i].keys.Count; k = k + 1) {
+                for (int j = i + 1; j < b.Count; j = j + 1) {
+                    if (b[j].keys.IndexOf(b[i].keys[k]) >= 0) {
+                        r.Add(b[i].action + "|" + b[j].action + "|" + KeyNames.Id(b[i].keys[k]));
+                    }
+                }
+            }
+        }
+        return r;
+    }
+
+    void Sync(string action) {
+        if (this.map != null) { Settings.ApplyAction(this.map, action, this.settings.Keys(action)); }
+    }
+}

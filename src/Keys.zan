@@ -1,0 +1,96 @@
+using System;
+
+namespace Platform;
+
+// 引擎按键码 = Windows 虚拟键码（三平台驱动统一映射到 VK）。
+public class Vk {
+    public const int Backspace = 8;
+    public const int Tab = 9;
+    public const int Enter = 13;
+    public const int Shift = 16;
+    public const int Ctrl = 17;
+    public const int Alt = 18;
+    public const int CapsLock = 20;
+    public const int Escape = 27;
+    public const int Space = 32;
+    public const int PageUp = 33;
+    public const int PageDown = 34;
+    public const int End = 35;
+    public const int Home = 36;
+    public const int Left = 37;
+    public const int Up = 38;
+    public const int Right = 39;
+    public const int Down = 40;
+    public const int Insert = 45;
+    public const int Delete = 46;
+    public const int D0 = 48;   // 数字键 0..9 = 48..57
+    public const int A = 65;    // 字母 A..Z = 65..90
+    public const int W = 87;
+    public const int S = 83;
+    public const int D = 68;
+    public const int E = 69;
+    public const int Q = 81;
+    public const int F = 70;
+    public const int R = 82;
+    public const int Num0 = 96; // 小键盘 0..9 = 96..105
+    public const int F1 = 112;  // F1..F12 = 112..123
+    public const int F11 = 122;
+    public const int F12 = 123;
+
+    public static int Letter(string ch) { return 65 + (((int)ch[0] & 255) | 32) - 97; }
+    public static int Digit(int n) { return 48 + n; }
+}
+
+// 按键码 <-> 稳定 ID（存进设置文件）与显示名。
+public class KeyNames {
+    static string[] ids = null;
+
+    static void Build() {
+        KeyNames.ids = new string[256];
+        for (int i = 0; i < 256; i = i + 1) { KeyNames.ids[i] = ""; }
+        string[] t = new string[] {
+            "8", "Backspace", "9", "Tab", "13", "Enter", "16", "Shift", "17", "Ctrl", "18", "Alt", "20", "CapsLock",
+            "27", "Escape", "32", "Space", "33", "PageUp", "34", "PageDown", "35", "End", "36", "Home",
+            "37", "Left", "38", "Up", "39", "Right", "40", "Down", "45", "Insert", "46", "Delete",
+            "106", "NumMultiply", "107", "NumPlus", "109", "NumMinus", "110", "NumDecimal", "111", "NumDivide",
+            "186", "Semicolon", "187", "Equals", "188", "Comma", "189", "Minus", "190", "Period", "191", "Slash",
+            "192", "Backquote", "219", "LeftBracket", "220", "Backslash", "221", "RightBracket", "222", "Quote"
+        };
+        for (int i = 0; i + 1 < t.Length; i = i + 2) { KeyNames.ids[Convert.ToInt32(t[i])] = t[i + 1]; }
+        string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        for (int i = 0; i < 26; i = i + 1) { KeyNames.ids[65 + i] = letters.Substring(i, 1); }
+        for (int i = 0; i < 10; i = i + 1) {
+            KeyNames.ids[48 + i] = Convert.ToString(i);
+            KeyNames.ids[96 + i] = "Num" + Convert.ToString(i);
+        }
+        for (int i = 0; i < 24; i = i + 1) { KeyNames.ids[112 + i] = "F" + Convert.ToString(i + 1); }
+    }
+
+    // 稳定 ID，如 "Space"、"A"、"F1"；未知键为 "Key123"。
+    public static string Id(int code) {
+        if (KeyNames.ids == null) { KeyNames.Build(); }
+        if (code > 0 && code < 256 && KeyNames.ids[code] != "") { return KeyNames.ids[code]; }
+        return "Key" + Convert.ToString(code);
+    }
+
+    // ID → 按键码；也接受纯数字。不认识返回 0。
+    public static int Parse(string id) {
+        if (id == null || id == "") { return 0; }
+        if (KeyNames.ids == null) { KeyNames.Build(); }
+        for (int i = 1; i < 256; i = i + 1) { if (KeyNames.ids[i] == id) { return i; } }
+        string s = id.StartsWith("Key") ? id.Substring(3) : id;
+        int v = 0;
+        for (int i = 0; i < s.Length; i = i + 1) {
+            int b = (int)s[i] & 255;
+            if (b < 48 || b > 57) { return 0; }
+            v = v * 10 + (b - 48);
+        }
+        return v;
+    }
+
+    // 显示名：先查本地化键 "key.<ID>"（如 zh 包里 "key.Space":"空格"），缺失回退 ID。
+    public static string Display(int code) {
+        string id = KeyNames.Id(code);
+        return Loc.TOr("key." + id, id);
+    }
+}

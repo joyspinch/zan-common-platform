@@ -1,0 +1,47 @@
+using System;
+using System.Threading;
+
+namespace Platform;
+
+// 目标帧率限制器（sleep 补偿）。在 IGuiHostLoop.Update 开头调 limiter.Wait()。
+// 策略：按"理想时间线"推进截止时刻（而不是每帧从当前时刻起算），用粗 sleep 睡到截止前 ~2ms，
+// 剩余用短自旋补齐；落后超过一帧时重置时间线，避免追帧抖动。fps<=0 表示不限。
+// 注意：宿主本身按显示器刷新出帧，所以上限只在低于刷新率时生效（如 60Hz 屏上限 30）。
+public class FrameLimiter {
+    public int fps;
+    public double spinMs;       // 自旋窗口（毫秒），默认 2
+    long nextUs;
+    public double lastFrameMs;  // 最近一帧实际间隔
+    long lastUs;
+
+    public FrameLimiter(int fps) {
+        this.fps = fps;
+        this.spinMs = 2.0;
+        this.nextUs = 0;
+        this.lastUs = 0;
+        this.lastFrameMs = 0.0;
+    }
+
+    public void SetTarget(int fps) { this.fps = fps; this.nextUs = 0; }
+
+    public long IntervalUs() { return this.fps <= 0 ? 0L : 1000000L / (long)this.fps; }
+
+    public void Wait() {
+        long now = Stopwatch.GetMicroseconds();
+        if (this.fps > 0) {
+            long iv = this.IntervalUs();
+            if (this.nextUs == 0 || now - this.nextUs > iv) {
+                this.nextUs = now + iv;      // 首帧或落后太多：重置时间线
+            } else {
+                long spinUs = (long)(this.spinMs * 1000.0);
+                long remain = this.nextUs - now;
+                if (remain > spinUs) { Thread.Sleep((int)((remain - spinUs) / 1000L)); }
+                while (Stopwatch.GetMicroseconds() < this.nextUs) { }
+                now = Stopwatch.GetMicroseconds();
+                this.nextUs = this.nextUs + iv;
+            }
+        }
+        if (this.lastUs != 0) { this.lastFrameMs = (double)(now - this.lastUs) / 1000.0; }
+        this.lastUs = now;
+    }
+}

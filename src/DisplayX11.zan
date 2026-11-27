@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+
+namespace Platform;
+
+#if LINUX
+// Linux / Steam Deck：X11 EWMH —— 【未实测】。用自己的 Display 连接给根窗口发 _NET_WM_STATE 客户端消息
+// （窗口 XID 在 X server 内全局有效；引擎自己的最大化也是同一机制，见 gui_runtime_x11.c x11_wm_state）。
+public delegate nint XOpenDisplayFn(nint name);
+public delegate long XInternAtomFn(nint dpy, string name, int onlyIfExists);
+public delegate long XRootFn(nint dpy);
+public delegate int XScreenFn(nint dpy);
+public delegate int XDimFn(nint dpy, int screen);
+public delegate int XSendEventFn(nint dpy, long w, int propagate, long mask, nint ev);
+public delegate int XFlushFn(nint dpy);
+
+// libX11 运行期加载（Steam Linux Runtime / Deck 自带 libX11.so.6），避免链接期 -lX11。
+public class X11 {
+    static bool loaded = false;
+    public static XOpenDisplayFn XOpenDisplay;
+    public static XInternAtomFn XInternAtom;
+    public static XRootFn XDefaultRootWindow;
+    public static XScreenFn XDefaultScreen;
+    public static XDimFn XDisplayWidth;
+    public static XDimFn XDisplayHeight;
+    public static XSendEventFn XSendEvent;
+    public static XFlushFn XFlush;
+
+    public static bool Load() {
+        if (X11.loaded) { return X11.XOpenDisplay != null; }
+        X11.loaded = true;
+        nint lib = Interop.Load("libX11.so.6");
+        if (lib == 0) { lib = Interop.Load("libX11.so"); }
+        if (lib == 0) { return false; }
+        nint[] f = new nint[] {
+            Interop.Symbol(lib, "XOpenDisplay"), Interop.Symbol(lib, "XInternAtom"), Interop.Symbol(lib, "XDefaultRootWindow"),
+            Interop.Symbol(lib, "XDefaultScreen"), Interop.Symbol(lib, "XDisplayWidth"), Interop.Symbol(lib, "XDisplayHeight"),
+            Interop.Symbol(lib, "XSendEvent"), Interop.Symbol(lib, "XFlush")
+        };
+        for (int i = 0; i < f.Length; i = i + 1) { if (f[i] == 0) { return false; } }
+        X11.XOpenDisplay = (XOpenDisplayFn)f[0];
+        X11.XInternAtom = (XInternAtomFn)f[1];
+        X11.XDefaultRootWindow = (XRootFn)f[2];
+        X11.XDefaultScreen = (XScreenFn)f[3];
+        X11.XDisplayWidth = (XDimFn)f[4];
+        X11.XDisplayHeight = (XDimFn)f[5];
+        X11.XSendEvent = (XSendEventFn)f[6];
+        X11.XFlush = (XFlushFn)f[7];
+        return true;
+    }
+}
+
+public class DisplayX11 {
+    static nint dpy = 0;
+
+    static nint Dpy() {
+        if (DisplayX11.dpy == 0 && X11.Load()) { DisplayX11.dpy = X11.XOpenDisplay(0); }
+        return DisplayX11.dpy;
+    }
+
+    // action: 0 移除，1 添加，2 切换
+    static void WmState(long xid, int action) {
+        nint d = DisplayX11.Dpy();
+        if (d == 0) { return; }
+        long stateAtom = X11.XInternAtom(d, "_NET_WM_STATE", 0);
+        long fsAtom = X11.XInternAtom(d, "_NET_WM_STATE_FULLSCREEN", 0);
+        nint ev = NativeMemory.Alloc(192);           // sizeof(XEvent) on LP64
+        for (int i = 0; i < 192; i = i + 8) { Marshal.WriteInt64(ev, i, 0L); }
+        Marshal.WriteInt32(ev, 0, 33);               // type = ClientMessage
+        Marshal.WriteInt32(ev, 16, 1);               // send_event = True
+        Marshal.WriteIntPtr(ev, 24, d);              // display
+        Marshal.WriteInt64(ev, 32, xid);             // window
+        Marshal.WriteInt64(ev, 40, stateAtom);       // message_type
+        Marshal.WriteInt32(ev, 48, 32);              // format
+        Marshal.WriteInt64(ev, 56, (long)action);    // data.l[0]
+        Marshal.WriteInt64(ev, 64, fsAtom);          // data.l[1]
+        Marshal.WriteInt64(ev, 72, 0L);              // data.l[2]
+        Marshal.WriteInt64(ev, 80, 1L);              // data.l[3] 来源 = 普通应用
+        long mask = (1L << 20) | (1L << 19);         // SubstructureRedirect | SubstructureNotify
+        X11.XSendEvent(d, X11.XDefaultRootWindow(d), 0, mask, ev);
+        X11.XFlush(d);
+        NativeMemory.Free(ev);
+    }
+
+    // X11 下不做真正的改分辨率（XRandR 改模式对 Deck/合成器很不友好）；Exclusive 降级为 Borderless。
+    public static int SetMode(nint win, int cur, int want) {
+        if (want == Display.Windowed) {
+            if (cur != Display.Windowed) { DisplayX11.WmState((long)win, 0); }
+            return Display.Windowed;
+        }
+        DisplayX11.WmState((long)win, 1);
+        return Display.Borderless;
+    }
+
+    public static List<MonitorInfo> Monitors() {
+        List<MonitorInfo> r = new List<MonitorInfo>();
+        nint d = DisplayX11.Dpy();
+        if (d == 0) { return r; }
+        int s = X11.XDefaultScreen(d);
+        MonitorInfo m = new MonitorInfo();
+        m.index = 0; m.name = "X Screen " + Convert.ToString(s); m.primary = true;
+        m.width = X11.XDisplayWidth(d, s); m.height = X11.XDisplayHeight(d, s);
+        r.Add(m);
+        return r;
+    }
+
+    public static List<VideoMode> Modes(int monitor) {
+        List<VideoMode> r = new List<VideoMode>();
+        List<MonitorInfo> ms = DisplayX11.Monitors();
+        if (ms.Count > 0) { r.Add(new VideoMode(ms[0].width, ms[0].height, 0)); }
+        return r;
+    }
+}
+#endif

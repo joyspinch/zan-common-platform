@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+
+namespace Platform;
+
+#if WINDOWS
+// Windows：user32 —— 【未实测】按 Win32 文档编写，结构体用 NativeMemory 按偏移手工布局（x64）。
+public class User32 {
+    [DllImport("user32", EntryPoint = "GetWindowLongPtrW")]
+    public static extern nint GetWindowLongPtr(nint hwnd, int index);
+    [DllImport("user32", EntryPoint = "SetWindowLongPtrW")]
+    public static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
+    [DllImport("user32", EntryPoint = "GetWindowRect")]
+    public static extern int GetWindowRect(nint hwnd, nint rect);
+    [DllImport("user32", EntryPoint = "SetWindowPos")]
+    public static extern int SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32", EntryPoint = "MonitorFromWindow")]
+    public static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32", EntryPoint = "GetMonitorInfoW")]
+    public static extern int GetMonitorInfo(nint mon, nint info);
+    [DllImport("user32", EntryPoint = "EnumDisplayDevicesA")]
+    public static extern int EnumDisplayDevices(nint device, uint index, nint dd, uint flags);
+    [DllImport("user32", EntryPoint = "EnumDisplaySettingsA")]
+    public static extern int EnumDisplaySettings(string device, int modeNum, nint devmode);
+    [DllImport("user32", EntryPoint = "ChangeDisplaySettingsExA")]
+    public static extern int ChangeDisplaySettingsEx(string device, nint devmode, nint hwnd, uint flags, nint param);
+    [DllImport("user32", EntryPoint = "ChangeDisplaySettingsA")]
+    public static extern int ChangeDisplaySettings(nint devmode, uint flags);
+}
+
+public class DisplayWin {
+    const int GWL_STYLE = -16;
+    const long WS_POPUP = 0x80000000L;
+    const long WS_VISIBLE = 0x10000000L;
+    const long WS_CAPTION = 0x00C00000L;
+    const long WS_THICKFRAME = 0x00040000L;
+    const uint SWP_FRAMECHANGED = 0x0020;
+    const uint SWP_SHOWWINDOW = 0x0040;
+    const uint SWP_NOOWNERZORDER = 0x0200;
+    const int DEVMODE_SIZE = 156;    // DEVMODEA
+    const int DD_SIZE = 424;         // DISPLAY_DEVICEA
+
+    static bool saved = false;
+    static long savedStyle = 0;
+    static int sx; static int sy; static int sw; static int sh;
+    static bool modeChanged = false;
+
+    public static int SetMode(nint hwnd, int cur, int want, int w, int h, int monitor) {
+        if (want == Display.Windowed) {
+            DisplayWin.RestoreDisplayMode();
+            if (DisplayWin.saved) {
+                User32.SetWindowLongPtr(hwnd, DisplayWin.GWL_STYLE, (nint)DisplayWin.savedStyle);
+                User32.SetWindowPos(hwnd, 0, DisplayWin.sx, DisplayWin.sy, DisplayWin.sw, DisplayWin.sh,
+                    DisplayWin.SWP_FRAMECHANGED | DisplayWin.SWP_NOOWNERZORDER | DisplayWin.SWP_SHOWWINDOW);
+                DisplayWin.saved = false;
+            }
+            return Display.Windowed;
+        }
+        if (!DisplayWin.saved) {
+            nint rc = NativeMemory.Alloc(16);
+            User32.GetWindowRect(hwnd, rc);
+            DisplayWin.sx = Marshal.ReadInt32(rc, 0); DisplayWin.sy = Marshal.ReadInt32(rc, 4);
+            DisplayWin.sw = Marshal.ReadInt32(rc, 8) - DisplayWin.sx; DisplayWin.sh = Marshal.ReadInt32(rc, 12) - DisplayWin.sy;
+            NativeMemory.Free(rc);
+            DisplayWin.savedStyle = (long)User32.GetWindowLongPtr(hwnd, DisplayWin.GWL_STYLE);
+            DisplayWin.saved = true;
+        }
+        int result = Display.Borderless;
+        string dev = DisplayWin.DeviceName(monitor);
+        if (want == Display.Exclusive && w > 0 && h > 0 && dev != "") {
+            nint dm = NativeMemory.Alloc(DisplayWin.DEVMODE_SIZE);
+            DisplayWin.Zero(dm, DisplayWin.DEVMODE_SIZE);
+            Marshal.WriteInt16(dm, 36, (short)DisplayWin.DEVMODE_SIZE);   // dmSize
+            Marshal.WriteInt32(dm, 40, 0x00080000 | 0x00100000);          // dmFields = DM_PELSWIDTH | DM_PELSHEIGHT
+            Marshal.WriteInt32(dm, 108, w);                               // dmPelsWidth
+            Marshal.WriteInt32(dm, 112, h);                               // dmPelsHeight
+            int rcode = User32.ChangeDisplaySettingsEx(dev, dm, 0, 4 /* CDS_FULLSCREEN */, 0);
+            NativeMemory.Free(dm);
+            if (rcode == 0) { DisplayWin.modeChanged = true; result = Display.Exclusive; }
+        } else {
+            DisplayWin.RestoreDisplayMode();
+        }
+        int[] r = DisplayWin.MonitorRect(hwnd, monitor);
+        long st = DisplayWin.savedStyle & ~(DisplayWin.WS_CAPTION | DisplayWin.WS_THICKFRAME);
+        st = st | DisplayWin.WS_POPUP | DisplayWin.WS_VISIBLE;
+        User32.SetWindowLongPtr(hwnd, DisplayWin.GWL_STYLE, (nint)st);
+        User32.SetWindowPos(hwnd, 0, r[0], r[1], r[2], r[3],
+            DisplayWin.SWP_FRAMECHANGED | DisplayWin.SWP_NOOWNERZORDER | DisplayWin.SWP_SHOWWINDOW);
+        return result;
+    }
+
+    static void RestoreDisplayMode() {
+        if (DisplayWin.modeChanged) { User32.ChangeDisplaySettings(0, 0); DisplayWin.modeChanged = false; }
+    }
+
+    // [x, y, w, h]：指定显示器（monitor 下标有效时）或窗口所在显示器的整块区域。
+    static int[] MonitorRect(nint hwnd, int monitor) {
+        int[] r = new int[] { 0, 0, 1920, 1080 };
+        List<MonitorInfo> ms = DisplayWin.Monitors();
+        if (monitor > 0 && monitor < ms.Count) {
+            r[0] = ms[monitor].x; r[1] = ms[monitor].y; r[2] = ms[monitor].width; r[3] = ms[monitor].height;
+            return r;
+        }
+        nint mon = User32.MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
+        nint mi = NativeMemory.Alloc(40);
+        DisplayWin.Zero(mi, 40);
+        Marshal.WriteInt32(mi, 0, 40);
+        if (User32.GetMonitorInfo(mon, mi) != 0) {
+            r[0] = Marshal.ReadInt32(mi, 4); r[1] = Marshal.ReadInt32(mi, 8);
+            r[2] = Marshal.ReadInt32(mi, 12) - r[0]; r[3] = Marshal.ReadInt32(mi, 16) - r[1];
+        }
+        NativeMemory.Free(mi);
+        return r;
+    }
+
+    static List<string> Devices(List<bool> primary) {
+        List<string> r = new List<string>();
+        nint dd = NativeMemory.Alloc(DisplayWin.DD_SIZE);
+        for (uint i = 0; i < 32; i = i + 1) {
+            DisplayWin.Zero(dd, DisplayWin.DD_SIZE);
+            Marshal.WriteInt32(dd, 0, DisplayWin.DD_SIZE);
+            if (User32.EnumDisplayDevices(0, i, dd, 0) == 0) { break; }
+            int flags = Marshal.ReadInt32(dd, 164);
+            if ((flags & 1) == 0) { continue; }          // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+            r.Add(Marshal.PtrToStringAnsi(dd + 4));
+            if (primary != null) { primary.Add((flags & 4) != 0); }   // PRIMARY_DEVICE
+        }
+        NativeMemory.Free(dd);
+        return r;
+    }
+
+    static string DeviceName(int monitor) {
+        List<string> ds = DisplayWin.Devices(null);
+        if (ds.Count == 0) { return ""; }
+        return monitor >= 0 && monitor < ds.Count ? ds[monitor] : ds[0];
+    }
+
+    public static List<MonitorInfo> Monitors() {
+        List<MonitorInfo> r = new List<MonitorInfo>();
+        List<bool> prim = new List<bool>();
+        List<string> ds = DisplayWin.Devices(prim);
+        nint dm = NativeMemory.Alloc(DisplayWin.DEVMODE_SIZE);
+        for (int i = 0; i < ds.Count; i = i + 1) {
+            DisplayWin.Zero(dm, DisplayWin.DEVMODE_SIZE);
+            Marshal.WriteInt16(dm, 36, (short)DisplayWin.DEVMODE_SIZE);
+            MonitorInfo m = new MonitorInfo();
+            m.index = i; m.name = ds[i]; m.primary = prim[i];
+            if (User32.EnumDisplaySettings(ds[i], -1 /* ENUM_CURRENT_SETTINGS */, dm) != 0) {
+                m.x = Marshal.ReadInt32(dm, 44); m.y = Marshal.ReadInt32(dm, 48);
+                m.width = Marshal.ReadInt32(dm, 108); m.height = Marshal.ReadInt32(dm, 112);
+                m.refresh = (double)Marshal.ReadInt32(dm, 120);
+            }
+            r.Add(m);
+        }
+        NativeMemory.Free(dm);
+        return r;
+    }
+
+    public static List<VideoMode> Modes(int monitor) {
+        List<VideoMode> r = new List<VideoMode>();
+        string dev = DisplayWin.DeviceName(monitor);
+        if (dev == "") { return r; }
+        nint dm = NativeMemory.Alloc(DisplayWin.DEVMODE_SIZE);
+        for (int i = 0; i < 4096; i = i + 1) {
+            DisplayWin.Zero(dm, DisplayWin.DEVMODE_SIZE);
+            Marshal.WriteInt16(dm, 36, (short)DisplayWin.DEVMODE_SIZE);
+            if (User32.EnumDisplaySettings(dev, i, dm) == 0) { break; }
+            if (Marshal.ReadInt32(dm, 104) < 24) { continue; }  // dmBitsPerPel
+            r.Add(new VideoMode(Marshal.ReadInt32(dm, 108), Marshal.ReadInt32(dm, 112), (double)Marshal.ReadInt32(dm, 120)));
+        }
+        NativeMemory.Free(dm);
+        return r;
+    }
+
+    static void Zero(nint p, int n) { for (int i = 0; i < n; i = i + 1) { Marshal.WriteByte(p, i, (byte)0); } }
+}
+#endif

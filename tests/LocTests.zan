@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using Platform;
+
+public class LocTests {
+    public static void Run(string langDir) {
+        Loc.InitDir(langDir, "");
+        Tst.Check(Loc.T("menu.start") == "menu.start", "source lang returns key");
+        Tst.Check(Loc.Missing().Count == 0, "source lang no missing");
+        Loc.SetLanguage("zh");
+        Tst.Check(Loc.T("menu.start") == "开始游戏", "zh lookup");
+        Tst.Check(Loc.F("hud.gold", "120") == "金币：120", "positional");
+        Tst.Check(Loc.F("hud.pair", "甲", "乙") == "甲 对 乙，{不是占位}", "two args + escape");
+        List<string> n = new List<string>(); n.Add("name"); n.Add("day");
+        List<string> v = new List<string>(); v.Add("阿青"); v.Add("3");
+        Tst.Check(Loc.Fn("greet", n, v) == "你好，阿青！今天是第 3 天", "named");
+        Tst.Check(Loc.Format("{0}{1}{2}", Loc_Args("a", "b")) == "ab{2}", "unknown placeholder kept");
+        Tst.Check(Loc.Format("{x} {", null) == "{x} {", "no args");
+        Tst.Check(KeyNames.Display(Vk.Space) == "空格", "key display localized");
+        Tst.Check(Loc.T("menu.quit") == "menu.quit", "missing returns key");
+        Tst.Check(Loc.TOr("menu.quit", "退出") == "退出", "missing fallback");
+        Tst.Check(Loc.Missing().Count == 1 && Loc.Missing()[0] == "zh\tmenu.quit", "missing recorded once");
+        string rep = AppPaths.File("loc-missing.json");
+        Tst.Check(Loc.WriteMissingReport(rep) && File.ReadAllText(rep).IndexOf("menu.quit") >= 0, "missing report");
+        List<string> diff = Loc.Compare("en", "zh");
+        Tst.Check(diff.Count == 1 && diff[0] == "menu.quit", "compare packs");
+        Tst.Check(!Loc.Has("menu.quit") && Loc.Has("greet"), "has");
+        Loc.SetLanguage("");
+    }
+
+    static List<string> Loc_Args(string a, string b) { List<string> r = new List<string>(); r.Add(a); r.Add(b); return r; }
+}

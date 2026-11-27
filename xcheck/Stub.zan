@@ -1,0 +1,24 @@
+using System;
+using System.Collections.Generic;
+
+namespace Platform;
+
+public class Display {
+    public const int Windowed = 0;
+    public const int Borderless = 1;
+    public const int Exclusive = 2;
+}
+
+public class XMain {
+    public static void Main() {
+        #if WINDOWS
+        List<MonitorInfo> ms = DisplayWin.Monitors();
+        List<VideoMode> vm = DisplayWin.Modes(0);
+        Console.WriteLine(Convert.ToString(DisplayWin.SetMode(0, 0, 1, 1280, 720, 0) + ms.Count + vm.Count));
+        #elif LINUX
+        List<MonitorInfo> ms = DisplayX11.Monitors();
+        List<VideoMode> vm = DisplayX11.Modes(0);
+        Console.WriteLine(Convert.ToString(DisplayX11.SetMode(0, 0, 1) + ms.Count + vm.Count));
+        #endif
+    }
+}

@@ -1,0 +1,90 @@
+using System;
+using System.IO;
+using System.Json;
+using System.Collections.Generic;
+using Game.Foundation;
+using Platform;
+
+public class SettingsTests {
+    public static Settings Make(string path) {
+        Settings s = new Settings(path);
+        s.DefaultBinding("jump", Vk.Space, Vk.W);
+        s.DefaultBinding("left", Vk.A, Vk.Left);
+        s.DefaultBinding("right", Vk.D, Vk.Right);
+        s.DefaultBinding("pause", Vk.Escape);
+        return s;
+    }
+
+    public static void Run() {
+        string p = AppPaths.SettingsFile();
+        SafeSave.Delete(p);
+
+        // 无文件 → 默认值
+        Settings s = SettingsTests.Make(p);
+        Tst.Check(!s.Load() && s.fresh, "fresh load");
+        Tst.Check(s.windowMode == Display.Windowed && s.width == 1280 && s.music == 0.8, "defaults");
+        Tst.Check(s.Keys("jump").Count == 2 && s.Keys("jump")[0] == Vk.Space, "default binding");
+
+        // 修改 → 保存 → 新实例读回
+        s.windowMode = Display.Borderless; s.width = 1600; s.height = 900; s.fpsCap = 144; s.vsync = false;
+        s.master = 0.5; s.music = 0.25; s.sfx = 0.75; s.voice = 0.1; s.muted = true;
+        s.language = "zh";
+        s.SetKey("jump", 0, Vk.Letter("k"));
+        s.Set("difficulty", "hard");
+        s.SetInt("seenIntro", 1);
+        Tst.Check(s.Save(), "save");
+        Settings r = SettingsTests.Make(p);
+        Tst.Check(r.Load() && !r.fresh && !r.recovered, "reload");
+        Tst.Check(r.windowMode == Display.Borderless && r.width == 1600 && r.height == 900 && r.fpsCap == 144 && !r.vsync, "display roundtrip");
+        Tst.Check(r.master == 0.5 && r.music == 0.25 && r.sfx == 0.75 && r.voice == 0.1 && r.muted, "audio roundtrip");
+        Tst.Check(r.language == "zh", "lang roundtrip");
+        Tst.Check(r.Keys("jump")[0] == 75 && r.Keys("jump")[1] == Vk.W, "binding roundtrip");
+        Tst.Check(r.Get("difficulty", "") == "hard" && r.GetInt("seenIntro", 0) == 1, "extra roundtrip");
+        Tst.Check(File.ReadAllText(p).IndexOf("\"K\"") >= 0, "keys stored as names");
+        Tst.Check(r.MusicGain() == 0.0, "muted gain");
+
+        // 手改坏文件 → 回退 .bak（上一次保存）
+        r.music = 0.5; r.muted = false;
+        Tst.Check(r.Save(), "save2");
+        File.WriteAllText(p, "{ broken json");
+        Settings b = SettingsTests.Make(p);
+        Tst.Check(b.Load() && b.recovered && b.music == 0.25, "corrupt -> bak");
+
+        // 越界值被夹住
+        File.WriteAllText(p, "{\"version\":2,\"display\":{\"width\":5,\"fpsCap\":-3},\"audio\":{\"master\":7}}");
+        Settings c = SettingsTests.Make(p);
+        Tst.Check(c.Load() && c.width == 320 && c.fpsCap == 0 && c.master == 1.0, "clamp");
+        Tst.Check(c.Keys("left").Count == 2, "missing bindings use defaults");
+
+        // v1 迁移
+        File.WriteAllText(p, "{\"fullscreen\":true,\"volume\":40,\"music\":60,\"lang\":\"en\",\"keys\":{\"jump\":74}}");
+        Settings m = SettingsTests.Make(p);
+        Tst.Check(m.Load() && m.loadedVersion == 1, "v1 load");
+        Tst.Check(m.windowMode == Display.Borderless && m.master == 0.4 && m.music == 0.6 && m.language == "en", "v1 migrated");
+        Tst.Check(m.Keys("jump").Count == 1 && m.Keys("jump")[0] == 74, "v1 keys migrated");
+        Tst.Check(m.Save() && File.ReadAllText(p).IndexOf("\"version\": 2") >= 0, "saved as v2");
+
+        // 游戏侧迁移钩子
+        Settings h = SettingsTests.Make(p);
+        h.onMigrate = (JsonValue root) => { JsonValue x = JsonValue.NewObject(); x.PutStr("hooked", "yes"); root.Set("extra", x); };
+        h.Load();
+        Tst.Check(h.Get("hooked", "") == "yes", "migrate hook");
+
+        // ApplyInput / ApplyAudio
+        InputMap map = new InputMap();
+        map.BindKey("jump", Vk.Enter);
+        map.BindKey("other", Vk.Q);
+        r.ApplyInput(map);
+        map.ProcessKey(75, true);
+        Tst.Check(map.Down("jump"), "apply input new key");
+        map.ProcessKey(75, false);
+        map.ProcessKey(Vk.Enter, true);
+        Tst.Check(!map.Down("jump"), "apply input old key removed");
+        map.ProcessKey(Vk.Q, true);
+        Tst.Check(map.Down("other"), "unrelated binding kept");
+        AudioBus bus = new AudioBus();
+        r.ApplyAudio(bus);
+        Tst.Check(bus.BgmVolume() == 0.5 && bus.SfxVolume() == 0.75 && bus.VoiceVolume() == 0.1, "apply audio");
+        SafeSave.Delete(p);
+    }
+}

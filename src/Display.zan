@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Gui.Backend;
+using Game.Foundation.Gui;
+
+namespace Platform;
+
+// 窗口 / 无边框全屏 / 独占全屏切换、显示器与分辨率枚举、vsync 能力查询。
+//   macOS：objc runtime（toggleFullScreen: 原生全屏空间）+ CoreGraphics 枚举 —— 本机实测
+//   Windows：user32 去边框铺满显示器；独占全屏 ChangeDisplaySettingsExA —— 未实测
+//   Linux：X11 _NET_WM_STATE_FULLSCREEN；分辨率只报当前 X screen —— 未实测
+// 每帧调一次 Display.Update(host)：处理 macOS 全屏动画结束后的延迟操作，并同步玩家用系统手势退出全屏的状态。
+public class Display {
+    public const int Windowed = 0;
+    public const int Borderless = 1;
+    public const int Exclusive = 2;
+
+    static int mode = 0;
+    static int pendingW = 0;   // 退出全屏后要恢复的窗口尺寸（逻辑像素）
+    static int pendingH = 0;
+    static int pendingWait = 0;
+
+    public static string ModeName(int m) {
+        if (m == Display.Borderless) { return "borderless"; }
+        if (m == Display.Exclusive) { return "exclusive"; }
+        return "windowed";
+    }
+
+    public static int ModeFromName(string s) {
+        if (s == "borderless" || s == "fullscreen") { return Display.Borderless; }
+        if (s == "exclusive") { return Display.Exclusive; }
+        return Display.Windowed;
+    }
+
+    public static nint Handle(GuiHost host) {
+        if (host == null || host.App() == null || host.App().window == null) { return 0; }
+        return host.App().window.handle;
+    }
+
+    public static int Mode() { return Display.mode; }
+
+    // 本平台是否真的支持独占全屏（不支持时请求 Exclusive 会降级为 Borderless）。
+    public static bool ExclusiveSupported() {
+        #if WINDOWS
+        return true;
+        #else
+        return false;
+        #endif
+    }
+
+    // vsync 能否由游戏开关。Zan 宿主总是按显示器刷新节拍出帧（RequestAnimationFrame），
+    // 后端交换间隔在驱动里固定，游戏侧无法关闭 → 三平台都返回 false；"vsync 关" 请用 FrameLimiter 设上限。
+    public static bool VsyncControllable() { return false; }
+
+    // 切换显示模式。w/h 为窗口模式的客户区尺寸或独占全屏分辨率（<=0 表示保持）。返回实际生效的模式。
+    public static int SetMode(GuiHost host, int newMode, int w, int h, int monitor) {
+        nint win = Display.Handle(host);
+        if (win == 0) { return Display.mode; }
+        if (newMode == Display.Exclusive && !Display.ExclusiveSupported()) { newMode = Display.Borderless; }
+        #if MACOS
+        Display.mode = DisplayMac.SetMode(win, Display.mode, newMode);
+        #elif WINDOWS
+        Display.mode = DisplayWin.SetMode(win, Display.mode, newMode, w, h, monitor);
+        #elif LINUX
+        Display.mode = DisplayX11.SetMode(win, Display.mode, newMode);
+        #endif
+        if (Display.mode == Display.Windowed && w > 0 && h > 0) {
+            #if MACOS
+            // 原生全屏退出有约 0.5–1 秒动画，动画期间改尺寸会被系统覆盖：等 Update 里确认退出后再改。
+            Display.pendingW = w; Display.pendingH = h; Display.pendingWait = 90;
+            Display.Update(host);
+            #else
+            host.App().window.SetClientSize(w, h);
+            host.App().window.Center();
+            #endif
+        }
+        return Display.mode;
+    }
+
+    public static int SetMode(GuiHost host, int newMode) { return Display.SetMode(host, newMode, 0, 0, 0); }
+
+    // 无边框全屏 <-> 窗口（绑定到 F11 / Alt+Enter）。
+    public static int Toggle(GuiHost host) {
+        return Display.SetMode(host, Display.mode == Display.Windowed ? Display.Borderless : Display.Windowed, 0, 0, 0);
+    }
+
+    // 按设置应用显示模式；返回实际模式（并写回 s.windowMode）。帧率上限请自行用 FrameLimiter(s.fpsCap)。
+    public static int Apply(GuiHost host, Settings s) {
+        int m = Display.SetMode(host, s.windowMode, s.width, s.height, s.monitor);
+        s.windowMode = m;
+        return m;
+    }
+
+    // 每帧调用（很便宜）。
+    public static void Update(GuiHost host) {
+        nint win = Display.Handle(host);
+        if (win == 0) { return; }
+        #if MACOS
+        bool fs = DisplayMac.IsFullscreen(win);
+        if (!fs && Display.mode == Display.Borderless && !DisplayMac.Transitioning()) { Display.mode = Display.Windowed; }
+        if (fs && Display.mode == Display.Windowed && !DisplayMac.Transitioning()) { Display.mode = Display.Borderless; }
+        if (Display.pendingW > 0) {
+            if (!fs) {
+                host.App().window.SetClientSize(Display.pendingW, Display.pendingH);
+                host.App().window.Center();
+                Display.pendingW = 0;
+            } else {
+                Display.pendingWait = Display.pendingWait - 1;
+                if (Display.pendingWait <= 0) { Display.pendingW = 0; }
+            }
+        }
+        DisplayMac.Tick();
+        #endif
+    }
+
+    // 原生层面的全屏状态（macOS 读 styleMask；其他平台返回本模块记录的状态）。
+    public static bool IsFullscreen(GuiHost host) {
+        nint win = Display.Handle(host);
+        #if MACOS
+        if (win != 0) { return DisplayMac.IsFullscreen(win); }
+        #endif
+        return Display.mode != Display.Windowed;
+    }
+
+    public static List<MonitorInfo> Monitors() {
+        #if MACOS
+        return DisplayMac.Monitors();
+        #elif WINDOWS
+        return DisplayWin.Monitors();
+        #elif LINUX
+        return DisplayX11.Monitors();
+        #else
+        return new List<MonitorInfo>();
+        #endif
+    }
+
+    // 显示器支持的分辨率（去重，按宽高降序）。Linux 只返回当前分辨率。
+    public static List<VideoMode> Modes(int monitor) {
+        List<VideoMode> raw = null;
+        #if MACOS
+        raw = DisplayMac.Modes(monitor);
+        #elif WINDOWS
+        raw = DisplayWin.Modes(monitor);
+        #elif LINUX
+        raw = DisplayX11.Modes(monitor);
+        #else
+        raw = new List<VideoMode>();
+        #endif
+        return Display.Dedupe(raw);
+    }
+
+    // 窗口模式推荐尺寸：16:9 常见档位中不超过显示器 90% 的那些。
+    public static List<VideoMode> WindowSizes(int monitor) {
+        List<VideoMode> r = new List<VideoMode>();
+        List<MonitorInfo> ms = Display.Monitors();
+        int mw = 1920; int mh = 1080;
+        if (monitor >= 0 && monitor < ms.Count) { mw = ms[monitor].width; mh = ms[monitor].height; }
+        else if (ms.Count > 0) { mw = ms[0].width; mh = ms[0].height; }
+        int[] ws = new int[] { 3840, 3200, 2560, 1920, 1600, 1366, 1280, 1024, 960 };
+        for (int i = 0; i < ws.Length; i = i + 1) {
+            int w = ws[i]; int h = w * 9 / 16;
+            if (w * 10 <= mw * 9 + 9 && h * 10 <= mh * 9 + 9) { r.Add(new VideoMode(w, h, 0)); }
+        }
+        if (r.Count == 0) { r.Add(new VideoMode(960, 540, 0)); }
+        return r;
+    }
+
+    public static List<VideoMode> Dedupe(List<VideoMode> raw) {
+        List<VideoMode> r = new List<VideoMode>();
+        for (int i = 0; i < raw.Count; i = i + 1) {
+            VideoMode m = raw[i];
+            if (m.width < 640 || m.height < 480) { continue; }
+            int found = -1;
+            for (int j = 0; j < r.Count; j = j + 1) { if (r[j].width == m.width && r[j].height == m.height) { found = j; } }
+            if (found >= 0) { if (m.refresh > r[found].refresh) { r[found].refresh = m.refresh; } continue; }
+            int at = r.Count;
+            for (int j = 0; j < r.Count; j = j + 1) {
+                if (m.width > r[j].width || (m.width == r[j].width && m.height > r[j].height)) { at = j; break; }
+            }
+            r.Insert(at, m);
+        }
+        return r;
+    }
+}

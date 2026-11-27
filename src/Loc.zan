@@ -1,0 +1,165 @@
+using System;
+using System.IO;
+using System.Json;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Platform;
+
+// 本地化：在 System.Globalization.Lang 上加占位符格式化与缺失键报告。
+//   Loc.Init(dirs, "zh");                 // dirs：语言包目录候选（<dir>/<code>.json）
+//   Loc.T("menu.start")                   // 缺失 → 记录并返回键本身
+//   Loc.F("hud.gold", "120")              // "金币：{0}" → "金币：120"
+//   Loc.Fn("hello", names, vals)          // "你好，{name}" 具名占位
+//   Loc.WriteMissingReport(path)          // 退出前写出本次运行遇到的缺失键
+// 占位符：{0} {1}… 或 {name}；"{{" / "}}" 输出字面花括号；不认识的占位原样保留。
+public class Loc {
+    static List<string> missing = new List<string>();
+    static List<string> missingLang = new List<string>();
+    public static bool logMissing = false;   // true 时缺失键立即打到 stderr/stdout
+
+    public static void Init(List<string> dirs, string code) {
+        Lang.LoadDirs(dirs);
+        Lang.Set(code == null ? "" : code);
+    }
+
+    public static void InitDir(string dir, string code) {
+        List<string> ds = new List<string>();
+        ds.Add(dir);
+        Loc.Init(ds, code);
+    }
+
+    public static bool SetLanguage(string code) { return Lang.Set(code == null ? "" : code); }
+    public static string Language() { return Lang.Code(); }
+
+    // 当前语言是否有这个键。源语言（code==""）一律视为有。
+    public static bool Has(string key) {
+        string c = Lang.Code();
+        if (c == "") { return true; }
+        Dictionary<string, string> p = Lang.Pack(c);
+        if (p == null) { return false; }
+        string v = null;
+        return p.TryGetValue(key, out v);
+    }
+
+    // 查找；缺失时记录并回退 key。
+    public static string T(string key) { return Loc.TOr(key, key); }
+
+    // 查找；缺失时记录并回退 dflt。
+    public static string TOr(string key, string dflt) {
+        string c = Lang.Code();
+        if (c == "") { return dflt; }
+        Dictionary<string, string> p = Lang.Pack(c);
+        string v = null;
+        if (p != null && p.TryGetValue(key, out v)) { return v; }
+        Loc.NoteMissing(c, key);
+        return dflt;
+    }
+
+    public static string F(string key, string a0) { return Loc.Format(Loc.T(key), Loc.Args1(a0)); }
+    public static string F(string key, string a0, string a1) { List<string> a = Loc.Args1(a0); a.Add(a1); return Loc.Format(Loc.T(key), a); }
+    public static string F(string key, string a0, string a1, string a2) { List<string> a = Loc.Args1(a0); a.Add(a1); a.Add(a2); return Loc.Format(Loc.T(key), a); }
+    public static string FList(string key, List<string> args) { return Loc.Format(Loc.T(key), args); }
+
+    // 具名占位：names[i] 对应 vals[i]。
+    public static string Fn(string key, List<string> names, List<string> vals) { return Loc.FormatNamed(Loc.T(key), names, vals); }
+
+    static List<string> Args1(string a0) { List<string> a = new List<string>(); a.Add(a0); return a; }
+
+    // 位置占位 {0}{1}…
+    public static string Format(string tpl, List<string> args) {
+        return Loc.Render(tpl, null, args);
+    }
+
+    public static string FormatNamed(string tpl, List<string> names, List<string> vals) {
+        return Loc.Render(tpl, names, vals);
+    }
+
+    static string Render(string tpl, List<string> names, List<string> vals) {
+        if (tpl == null) { return ""; }
+        string o = "";
+        int i = 0;
+        int n = tpl.Length;
+        int run = 0;
+        while (i < n) {
+            int b = (int)tpl[i] & 255;
+            if (b == 123 && i + 1 < n && ((int)tpl[i + 1] & 255) == 123) { o = o + tpl.Substring(run, i - run) + "{"; i = i + 2; run = i; continue; }
+            if (b == 125 && i + 1 < n && ((int)tpl[i + 1] & 255) == 125) { o = o + tpl.Substring(run, i - run) + "}"; i = i + 2; run = i; continue; }
+            if (b == 123) {
+                int close = tpl.IndexOf("}", i + 1);
+                if (close > i + 1) {
+                    string name = tpl.Substring(i + 1, close - i - 1);
+                    string rep = Loc.Lookup(name, names, vals);
+                    if (rep != null) {
+                        o = o + tpl.Substring(run, i - run) + rep;
+                        i = close + 1;
+                        run = i;
+                        continue;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return o + tpl.Substring(run, n - run);
+    }
+
+    static string Lookup(string name, List<string> names, List<string> vals) {
+        if (vals == null) { return null; }
+        if (names == null) {
+            int idx = 0;
+            for (int k = 0; k < name.Length; k = k + 1) {
+                int d = (int)name[k] & 255;
+                if (d < 48 || d > 57) { return null; }
+                idx = idx * 10 + (d - 48);
+            }
+            if (idx < vals.Count) { return vals[idx] == null ? "" : vals[idx]; }
+            return null;
+        }
+        int j = names.IndexOf(name);
+        if (j >= 0 && j < vals.Count) { return vals[j] == null ? "" : vals[j]; }
+        return null;
+    }
+
+    // ---- 缺失键 ----
+
+    static void NoteMissing(string lang, string key) {
+        string id = lang + "\t" + key;
+        if (Loc.missing.IndexOf(id) >= 0) { return; }
+        Loc.missing.Add(id);
+        if (Loc.logMissing) { Console.WriteLine("[Loc] missing " + lang + ": " + key); }
+    }
+
+    // 本次运行中遇到的缺失键（"语言\t键"）。
+    public static List<string> Missing() { return Loc.missing; }
+    public static void ClearMissing() { Loc.missing.Clear(); }
+
+    // 写成 JSON：{"zh":["key1","key2"],...}；没有缺失时返回 false 且不写文件。
+    public static bool WriteMissingReport(string path) {
+        if (Loc.missing.Count == 0) { return false; }
+        JsonValue root = JsonValue.NewObject();
+        for (int i = 0; i < Loc.missing.Count; i = i + 1) {
+            string m = Loc.missing[i];
+            int tab = m.IndexOf("\t");
+            string lang = m.Substring(0, tab);
+            string key = m.Substring(tab + 1);
+            JsonValue arr = root.Get(lang);
+            if (arr == null) { arr = JsonValue.NewArray(); root.Put(lang, arr); }
+            arr.AppendStr(key);
+        }
+        return SafeSave.WriteText(path, root.PrettyToJson());
+    }
+
+    // 静态比对：baseCode 包里有、targetCode 包里没有的键（发版前跑一遍）。
+    public static List<string> Compare(string baseCode, string targetCode) {
+        List<string> r = new List<string>();
+        Dictionary<string, string> a = Lang.Pack(baseCode);
+        Dictionary<string, string> b = Lang.Pack(targetCode);
+        if (a == null) { return r; }
+        // 注意：new List<string>(dict.Keys) 在 Zan 里只得到 1 个元素，必须 foreach。
+        foreach (string k in a.Keys) {
+            string v = null;
+            if (b == null || !b.TryGetValue(k, out v)) { r.Add(k); }
+        }
+        return r;
+    }
+}
