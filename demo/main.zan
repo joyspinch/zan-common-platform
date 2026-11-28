@@ -23,6 +23,7 @@ public class DemoLoop : IGuiHostLoop {
     double avgMs;
     int frames;
     double msSum;
+    bool shotDone;
 
     public void Start(GuiHost host) {
         Canvas.SetBackend(0);   // 与 common/kit 一致：CPU 后端，避免 macOS GL 文字丢失
@@ -34,8 +35,8 @@ public class DemoLoop : IGuiHostLoop {
         this.auto = Environment.GetEnvironmentVariable("DEMO_AUTO") == "1";
         if (this.auto) { SafeSave.Delete(AppPaths.SettingsFile()); }
         this.s.Load();
-        if (this.s.language == "") { this.s.language = "zh"; }
-        Loc.InitDir(DemoLoop.LangDir(), this.s.language);
+        Loc.InitGame(this.s);   // 语言包内嵌在 exe（build.sh: --embed demo/lang=lang）；首次按系统语言
+        this.s.Save();
         this.s.ApplyInput(host.Input());
         Display.Apply(host, this.s);
         this.limiter = new FrameLimiter(this.s.fpsCap);
@@ -43,12 +44,6 @@ public class DemoLoop : IGuiHostLoop {
         this.rebind.reserved.Add(Vk.F11);
         this.px = 640; this.py = 500;
         Console.WriteLine("data dir: " + AppPaths.Root());
-    }
-
-    static string LangDir() {
-        string[] c = new string[] { "demo/lang", "lang", Path.Combine(Path.GetDirectoryName(Environment.ProcessPath), "lang") };
-        for (int i = 0; i < c.Length; i = i + 1) { if (File.Exists(Path.Combine(c[i], "zh.json"))) { return c[i]; } }
-        return "demo/lang";
     }
 
     public void Event(GuiHost host, int kind, int code) {
@@ -65,7 +60,7 @@ public class DemoLoop : IGuiHostLoop {
         }
         else if (code == Vk.Letter("m")) { this.s.muted = !this.s.muted; this.s.Save(); }
         else if (code == Vk.Letter("l")) {
-            this.s.language = this.s.language == "zh" ? "en" : "zh";
+            this.s.language = Loc.Next(Loc.Language(), 1);
             Loc.SetLanguage(this.s.language);
             this.s.Save();
         }
@@ -128,6 +123,13 @@ public class DemoLoop : IGuiHostLoop {
         }
     }
 
+    // 逻辑单位量字（CDraw 视口缩放下）。
+    static double Measure(string s, double size) {
+        int ps = CDraw.MapW((int)Math.Round(size));
+        if (ps <= 0) { return 0; }
+        return (double)Canvas.MeasureText(s, ps) * 65536.0 / (double)CDraw.vpS;
+    }
+
     void Text(Canvas c, int x, int y, string s, int col, int size) {
         c.DrawText(CDraw.MapX(x), CDraw.MapY(y), s, col, CDraw.MapW(size));
     }
@@ -141,15 +143,19 @@ public class DemoLoop : IGuiHostLoop {
         this.Text(c, 40, 100, Loc.F("demo.mode", Display.ModeName(Display.Mode())), white, 22);
         string cap = this.s.fpsCap <= 0 ? Loc.T("demo.unlimited") : Convert.ToString(this.s.fpsCap);
         this.Text(c, 40, 135, Loc.F("demo.fps", cap, Convert.ToString((int)(this.avgMs * 10) / 10.0)), white, 22);
-        this.Text(c, 40, 170, Loc.F("demo.lang", this.s.language), white, 22);
+        this.Text(c, 40, 170, Loc.F("demo.lang", Loc.NativeName(Loc.Language())), white, 22);
         List<int> jk = this.s.Keys("jump");
         string keys = "";
         for (int i = 0; i < jk.Count; i = i + 1) { keys = keys + (i > 0 ? " / " : "") + KeyNames.Display(jk[i]); }
         this.Text(c, 40, 205, this.rebind.Listening() ? Loc.T("demo.listen") : Loc.F("demo.jump", keys), this.rebind.Listening() ? gold : white, 22);
-        this.Text(c, 40, 250, Loc.T("demo.keys"), dim, 18);
-        this.Text(c, 40, 280, Loc.F("demo.saved", AppPaths.SettingsFile()), dim, 16);
+        FitResult fr = TextFit.Fit(Loc.T("demo.keys"), host.StageWidth() - 80, 48, 18, 11, DemoLoop.Measure);
+        for (int i = 0; i < fr.lines.Count; i = i + 1) { this.Text(c, 40, 250 + (int)(i * fr.lineHeight), fr.lines[i], dim, (int)fr.size); }
+        this.Text(c, 40, 310, Loc.F("demo.saved", AppPaths.SettingsFile()), dim, 16);
         CDraw.FillRect(c, 0, 540, host.StageWidth(), 4, CDraw.Argb(255, 80, 84, 100));
         CDraw.FillRect(c, (int)this.px - 20, (int)this.py, 40, 40, gold);
+        // DEMO_SHOT=<文件.bmp>：0.8 秒时把画布存盘后退出（看各语言排版用）
+        string shot = Environment.GetEnvironmentVariable("DEMO_SHOT");
+        if (shot != null && shot != "" && this.t > 0.8 && !this.shotDone) { this.shotDone = true; c.Dump(shot); host.RequestStop(); }
     }
 
     public void Stop(GuiHost host) {

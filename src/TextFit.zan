@@ -1,0 +1,245 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+
+namespace Platform;
+
+// 量字宽：返回 s 在字号 size 下的宽度（与 size 同单位）。用 common/kit 的游戏直接传 G.Measure。
+public delegate double TextMeasureFn(string s, double size);
+
+public class FitResult {
+    public List<string> lines;
+    public double size;        // 最终字号
+    public double lineHeight;  // 行距 = size × TextFit.lineSpacing
+    public double width;       // 最宽一行
+    public double height;      // 行数 × 行距
+    public bool fits;          // false = 已缩到最小字号仍放不下（若 ellipsis 则已截断加 "…"）
+    public bool truncated;
+    public bool brokeWord;     // 有单词被按字母硬断（先缩字号，缩到最小才接受硬断）
+    public FitResult() { this.lines = new List<string>(); }
+}
+
+// 即时模式 UI 的文字适配：先按宽度换行，放不下再按比例缩小字号，最小不低于 minSize；仍放不下可截断加省略号。
+//   FitResult r = TextFit.Fit(text, boxW, boxH, 22, 14, G.Measure);
+//   for (i...) G.Text(x, y + i * r.lineHeight, r.lines[i], col, r.size, false);
+// 换行规则：
+//   * 中日文按字断行；英文/俄文/德文等按空格断词，单词比整行还长时才按字母硬断；韩文按空格断（同西文）。
+//   * 避头尾（kinsoku）：，。、！？；：）」』】》〉…ー 等不放行首，（「『【《〈 等不放行尾；西文 , . ! ? ; : ) 同理。
+//   * "\n" 强制换行。
+public class TextFit {
+    public static double lineSpacing = 1.25;
+    public static string ellipsisMark = "…";
+
+    // 用 Gui.Canvas.MeasureText（物理像素、整数字号）的量字函数；用 kit 的游戏请改传 G.Measure（逻辑单位）。
+    public static double CanvasMeasure(string s, double size) { return (double)Canvas.MeasureText(s, (int)Math.Round(size)); }
+
+    public static FitResult Fit(string text, double maxW, double maxH, double size, double minSize, TextMeasureFn measure) {
+        return TextFit.FitEx(text, maxW, maxH, size, minSize, measure, true);
+    }
+
+    public static FitResult FitEx(string text, double maxW, double maxH, double size, double minSize, TextMeasureFn measure, bool ellipsis) {
+        if (minSize <= 0 || minSize > size) { minSize = size; }
+        double s = size;
+        FitResult last = null;
+        while (true) {
+            FitResult r = TextFit.Layout(text, maxW, s, measure);
+            r.fits = r.width <= maxW + 0.01 && (maxH <= 0 || r.height <= maxH + 0.01) && (!r.brokeWord || s <= minSize);
+            if (r.fits) { return r; }
+            last = r;
+            if (s <= minSize) { break; }
+            // 按面积比例估一步，至少降 1（避免逐号试太多次）。
+            double ratio = maxH > 0 ? Math.Sqrt(maxH / Math.Max(r.height, 1.0)) : maxW / Math.Max(r.width, 1.0);
+            if (r.brokeWord && r.height <= maxH + 0.01) { ratio = 0.9; }
+            double next = Math.Floor(s * Math.Min(ratio, 0.97));
+            if (next > s - 1) { next = s - 1; }
+            if (next < minSize) { next = minSize; }
+            s = next;
+        }
+        if (ellipsis && maxH > 0) { TextFit.Truncate(last, maxW, maxH, measure); }
+        return last;
+    }
+
+    // 给定字号换行。
+    public static FitResult Layout(string text, double maxW, double size, TextMeasureFn measure) {
+        FitResult r = new FitResult();
+        r.size = size;
+        r.lineHeight = size * TextFit.lineSpacing;
+        string t = text == null ? "" : text;
+        List<string> paras = t.Split('\n');
+        for (int p = 0; p < paras.Count; p = p + 1) {
+            TextFit.broke = false;
+            List<string> ls = TextFit.Wrap(paras[p], maxW, size, measure);
+            if (TextFit.broke) { r.brokeWord = true; }
+            for (int i = 0; i < ls.Count; i = i + 1) { r.lines.Add(ls[i]); }
+        }
+        for (int i = 0; i < r.lines.Count; i = i + 1) {
+            double w = measure(r.lines[i], size);
+            if (w > r.width) { r.width = w; }
+        }
+        r.height = r.lines.Count * r.lineHeight;
+        return r;
+    }
+
+    // 单段落按宽度换行（不含 "\n"）。
+    public static List<string> Wrap(string para, double maxW, double size, TextMeasureFn measure) {
+        List<string> lines = new List<string>();
+        List<string> units = TextFit.Units(para);
+        string line = "";
+        for (int i = 0; i < units.Count; i = i + 1) {
+            string u = units[i];
+            string cand = line + u;
+            if (measure(TextFit.TrimEnd(cand), size) <= maxW) { line = cand; continue; }
+            // 放不下：先把当前行收掉
+            if (line != "") { lines.Add(TextFit.TrimEnd(line)); }
+            string lead = line == "" ? u : TextFit.TrimStart(u);
+            if (measure(TextFit.TrimEnd(lead), size) > maxW) {
+                // 单个单位比整行还长 → 按字硬断
+                if (TextFit.Chars(TextFit.TrimEnd(lead)).Count > 1 && !TextFit.IsCjk(TextFit.CodePoint(lead))) { TextFit.broke = true; }
+                List<string> cs = TextFit.Chars(lead);
+                line = "";
+                for (int k = 0; k < cs.Count; k = k + 1) {
+                    if (line != "" && measure(TextFit.TrimEnd(line + cs[k]), size) > maxW) { lines.Add(TextFit.TrimEnd(line)); line = ""; }
+                    line = line + cs[k];
+                }
+            } else {
+                line = lead;
+            }
+        }
+        if (line != "" || lines.Count == 0) { lines.Add(TextFit.TrimEnd(line)); }
+        return lines;
+    }
+
+    // 拆成"不可再分的排版单位"：CJK 单字（带避头尾标点粘连）、西文单词（含其后的空格）。
+    public static List<string> Units(string s) {
+        List<string> chars = TextFit.Chars(s);
+        List<string> units = new List<string>();
+        string cur = "";
+        bool curWord = false;      // cur 是西文单词（还没遇到空格）
+        string carry = "";         // 待粘到下一单位前面的"不放行尾"标点
+        for (int i = 0; i < chars.Count; i = i + 1) {
+            string c = chars[i];
+            int cp = TextFit.CodePoint(c);
+            if (TextFit.NoLineEnd(cp)) { if (cur != "") { units.Add(cur); cur = ""; curWord = false; } carry = carry + c; continue; }
+            if (TextFit.NoLineStart(cp)) {
+                // 粘到前一个单位尾部
+                if (cur != "") { cur = cur + c; }
+                else if (units.Count > 0) { units[units.Count - 1] = units[units.Count - 1] + c; }
+                else { cur = carry + c; carry = ""; }
+                continue;
+            }
+            if (cp == 32) {
+                if (carry != "") { cur = cur + carry; carry = ""; }
+                cur = cur + c;
+                curWord = false;
+                units.Add(cur); cur = "";
+                continue;
+            }
+            if (TextFit.IsCjk(cp)) {
+                if (cur != "") { units.Add(cur); }
+                cur = carry + c; carry = "";
+                curWord = false;
+                continue;
+            }
+            // 西文 / 韩文 / 数字：并入当前单词
+            if (!curWord && cur != "") { units.Add(cur); cur = ""; }
+            cur = cur + carry + c; carry = "";
+            curWord = true;
+        }
+        if (carry != "") { cur = cur + carry; }
+        if (cur != "") { units.Add(cur); }
+        return units;
+    }
+
+    static bool broke = false;
+
+    static void Truncate(FitResult r, double maxW, double maxH, TextMeasureFn measure) {
+        int maxLines = (int)Math.Floor((maxH + 0.01) / r.lineHeight);
+        if (maxLines < 1) { maxLines = 1; }
+        if (r.lines.Count <= maxLines && r.width <= maxW + 0.01) { return; }
+        while (r.lines.Count > maxLines) { r.lines.RemoveAt(r.lines.Count - 1); }
+        string lastLine = r.lines[r.lines.Count - 1];
+        List<string> cs = TextFit.Chars(lastLine);
+        string acc = lastLine + TextFit.ellipsisMark;
+        int n = cs.Count;
+        while (n > 0 && measure(acc, r.size) > maxW) {
+            n = n - 1;
+            acc = "";
+            for (int k = 0; k < n; k = k + 1) { acc = acc + cs[k]; }
+            acc = TextFit.TrimEnd(acc) + TextFit.ellipsisMark;
+        }
+        r.lines[r.lines.Count - 1] = acc;
+        r.truncated = true;
+        r.width = 0;
+        for (int i = 0; i < r.lines.Count; i = i + 1) { double w = measure(r.lines[i], r.size); if (w > r.width) { r.width = w; } }
+        r.height = r.lines.Count * r.lineHeight;
+    }
+
+    // ---- 字符工具（Zan 字符串按 UTF-8 字节索引） ----
+
+    public static List<string> Chars(string s) {
+        List<string> res = new List<string>();
+        int i = 0;
+        while (i < s.Length) {
+            int lead = (int)s[i] & 255;
+            int n = lead < 0x80 ? 1 : (lead < 0xE0 ? 2 : (lead < 0xF0 ? 3 : 4));
+            if (i + n > s.Length) { n = s.Length - i; }
+            res.Add(s.Substring(i, n));
+            i = i + n;
+        }
+        return res;
+    }
+
+    public static int CodePoint(string c) {
+        int b0 = (int)c[0] & 255;
+        if (b0 < 0x80 || c.Length < 2) { return b0; }
+        int b1 = (int)c[1] & 63;
+        if (b0 < 0xE0) { return ((b0 & 31) << 6) | b1; }
+        int b2 = c.Length > 2 ? ((int)c[2] & 63) : 0;
+        if (b0 < 0xF0) { return ((b0 & 15) << 12) | (b1 << 6) | b2; }
+        int b3 = c.Length > 3 ? ((int)c[3] & 63) : 0;
+        return ((b0 & 7) << 18) | (b1 << 12) | (b2 << 6) | b3;
+    }
+
+    // 中日文：可在任意两字之间断行。韩文谚文不在此列（按空格断）。
+    public static bool IsCjk(int cp) {
+        return (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF)
+            || (cp >= 0x20000 && cp <= 0x2FFFF) || (cp >= 0x3000 && cp <= 0x30FF);
+    }
+
+    static string closers = "，。、！？；：）」』】》〉〕］｝…‥ー・～％,.!?;:)]}%\"'’”ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ";
+    static string openers = "（「『【《〈〔［｛“‘([{";
+
+    public static bool NoLineStart(int cp) { return TextFit.InSet(TextFit.closers, cp); }
+    public static bool NoLineEnd(int cp) { return TextFit.InSet(TextFit.openers, cp); }
+
+    static List<int> closerCps = null;
+    static List<int> openerCps = null;
+
+    static bool InSet(string which, int cp) {
+        if (TextFit.closerCps == null) {
+            TextFit.closerCps = TextFit.Cps(TextFit.closers);
+            TextFit.openerCps = TextFit.Cps(TextFit.openers);
+        }
+        if (which == TextFit.closers) { return TextFit.closerCps.IndexOf(cp) >= 0; }
+        return TextFit.openerCps.IndexOf(cp) >= 0;
+    }
+
+    static List<int> Cps(string s) {
+        List<int> r = new List<int>();
+        List<string> cs = TextFit.Chars(s);
+        for (int i = 0; i < cs.Count; i = i + 1) { r.Add(TextFit.CodePoint(cs[i])); }
+        return r;
+    }
+
+    static string TrimEnd(string s) {
+        int n = s.Length;
+        while (n > 0 && ((int)s[n - 1] & 255) == 32) { n = n - 1; }
+        return s.Substring(0, n);
+    }
+
+    static string TrimStart(string s) {
+        int i = 0;
+        while (i < s.Length && ((int)s[i] & 255) == 32) { i = i + 1; }
+        return s.Substring(i);
+    }
+}

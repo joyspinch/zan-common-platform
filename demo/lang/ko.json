@@ -1,0 +1,12 @@
+{
+  "demo.title": "플랫폼 레이어 데모",
+  "demo.mode": "화면 모드: {0}",
+  "demo.fps": "프레임 제한: {0} (측정 {1}ms/프레임)",
+  "demo.lang": "언어: {0}",
+  "demo.keys": "F11 전체 화면 · R 점프 키 변경 · 1/2/3 제한 없음/30/60 · M 음소거 · L 언어 · Esc 종료",
+  "demo.jump": "점프 키: {0}",
+  "demo.listen": "새 점프 키를 누르세요 (Esc 취소)…",
+  "demo.saved": "설정 파일: {0}",
+  "demo.unlimited": "없음",
+  "key.Space": "스페이스"
+}

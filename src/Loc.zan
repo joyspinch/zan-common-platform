@@ -6,21 +6,33 @@ using System.Globalization;
 
 namespace Platform;
 
-// 本地化：在 System.Globalization.Lang 上加占位符格式化与缺失键报告。
-//   Loc.Init(dirs, "zh");                 // dirs：语言包目录候选（<dir>/<code>.json）
-//   Loc.T("menu.start")                   // 缺失 → 记录并返回键本身
-//   Loc.F("hud.gold", "120")              // "金币：{0}" → "金币：120"
-//   Loc.Fn("hello", names, vals)          // "你好，{name}" 具名占位
-//   Loc.WriteMissingReport(path)          // 退出前写出本次运行遇到的缺失键
-// 占位符：{0} {1}… 或 {name}；"{{" / "}}" 输出字面花括号；不认识的占位原样保留。
+// 本地化（在 System.Globalization.Lang 之上）：
+//   * 约定：每个游戏 lang/<code>.json（扁平键值，UTF-8），build.sh 加 `--embed lang=lang` 烤进可执行文件；
+//     源语言 zh-Hans。目标语言见 Loc.Supported。
+//   * 查找顺序：当前语言 → en → zh-Hans → 调用方给的缺省值（T 为键本身）；中文变体先回退 zh-Hans；源语言只查自己。
+//   * 首次启动按系统语言自动选（Loc.Choose(settings)），设置里可改；语言名用母语显示（Loc.NativeName）。
+//   * 占位符：{0} {1}… 或 {name}；"{{" / "}}" 输出字面花括号；不认识的占位原样保留。
+//   * 缺失键：当前语言包没有的键会被记录（Missing / WriteMissingReport），即使回退链命中了。
+//
+//   Loc.InitGame(settings);          // = Init(["lang"]) + Choose(settings)
+//   Loc.T("menu.start")  Loc.F("hud.gold", "120")  Loc.Fn("greet", names, vals)
 public class Loc {
+    public const string Source = "zh-Hans";
+    public const string Fallback = "en";
+    public const string Pseudo = "qps";
+
+    // Steam 常用 10 种（顺序即设置界面里的顺序）。
+    public static string[] Supported = new string[] { "zh-Hans", "zh-Hant", "en", "ja", "ko", "ru", "de", "fr", "es", "pt-BR" };
+
+    static List<string> chain = new List<string>();
     static List<string> missing = new List<string>();
-    static List<string> missingLang = new List<string>();
-    public static bool logMissing = false;   // true 时缺失键立即打到 stderr/stdout
+    public static bool logMissing = false;   // true 时缺失键立即打印
+
+    // ---- 初始化 / 切换 ----
 
     public static void Init(List<string> dirs, string code) {
         Lang.LoadDirs(dirs);
-        Lang.Set(code == null ? "" : code);
+        Loc.SetLanguage(code);
     }
 
     public static void InitDir(string dir, string code) {
@@ -29,30 +41,82 @@ public class Loc {
         Loc.Init(ds, code);
     }
 
-    public static bool SetLanguage(string code) { return Lang.Set(code == null ? "" : code); }
-    public static string Language() { return Lang.Code(); }
+    // 游戏标准入口：语言包目录 = 环境变量 ZAN_LANG_DIR（译者热测，可选）→ "lang"（内嵌 / 工作目录）。
+    // 语言 = settings.language；为空或不可用时按系统语言选，并写回 settings（调用方自行 Save）。
+    public static string InitGame(Settings s) {
+        List<string> ds = new List<string>();
+        string env = Environment.GetEnvironmentVariable("ZAN_LANG_DIR");
+        if (env != null && env != "") { ds.Add(env); }
+        ds.Add("lang");
+        Lang.LoadDirs(ds);
+        return Loc.Choose(s);
+    }
 
-    // 当前语言是否有这个键。源语言（code==""）一律视为有。
-    public static bool Has(string key) {
+    // settings.language 为空 / 不可用 → 自动检测；返回最终语言并已 SetLanguage。环境变量 ZAN_LANG 强制指定（测试用，含 qps）。
+    public static string Choose(Settings s) {
+        string forced = Environment.GetEnvironmentVariable("ZAN_LANG");
+        string code = "";
+        if (forced != null && forced != "") { code = forced; }
+        else if (s != null && s.language != "" && Loc.PackExists(s.language)) { code = s.language; }
+        else { code = Loc.Match(Loc.SystemLanguage(), Loc.Available()); }
+        if (s != null && (forced == null || forced == "")) { s.language = code; }
+        Loc.SetLanguage(code);
+        return code;
+    }
+
+    // 回退链：外语 → en → zh-Hans；中文变体（zh-Hant、旧代码 "zh"）→ zh-Hans → en（繁体用户看简体比看英文好）；
+    // 源语言 zh-Hans 只查自己（缺了直接用调用方的中文缺省值，不会掉到英文）。
+    public static bool SetLanguage(string code) {
+        string c = code == null || code == "" ? Loc.Source : code;
+        bool changed = Lang.Set(c);
+        Loc.chain = new List<string>();
+        Loc.chain.Add(c);
+        if (c != Loc.Source) {
+            if (c.StartsWith("zh")) { Loc.chain.Add(Loc.Source); Loc.chain.Add(Loc.Fallback); }
+            else {
+                if (c != Loc.Fallback) { Loc.chain.Add(Loc.Fallback); }
+                Loc.chain.Add(Loc.Source);
+            }
+        }
+        return changed;
+    }
+
+    public static string Language() {
         string c = Lang.Code();
-        if (c == "") { return true; }
-        Dictionary<string, string> p = Lang.Pack(c);
+        return c == "" ? Loc.Source : c;
+    }
+
+    public static List<string> Chain() {
+        if (Loc.chain.Count == 0) { Loc.SetLanguage(Lang.Code()); }
+        return Loc.chain;
+    }
+
+    // ---- 查找 ----
+
+    public static bool PackExists(string code) { return Lang.Pack(code) != null; }
+
+    // 当前语言包是否有这个键（不看回退链）。
+    public static bool Has(string key) {
+        Dictionary<string, string> p = Lang.Pack(Loc.Language());
         if (p == null) { return false; }
         string v = null;
         return p.TryGetValue(key, out v);
     }
 
-    // 查找；缺失时记录并回退 key。
     public static string T(string key) { return Loc.TOr(key, key); }
 
-    // 查找；缺失时记录并回退 dflt。
     public static string TOr(string key, string dflt) {
-        string c = Lang.Code();
-        if (c == "") { return dflt; }
-        Dictionary<string, string> p = Lang.Pack(c);
-        string v = null;
-        if (p != null && p.TryGetValue(key, out v)) { return v; }
-        Loc.NoteMissing(c, key);
+        if (key == null || key == "") { return dflt; }
+        List<string> ch = Loc.Chain();
+        for (int i = 0; i < ch.Count; i = i + 1) {
+            Dictionary<string, string> p = Lang.Pack(ch[i]);
+            string v = null;
+            if (p != null && p.TryGetValue(key, out v)) {
+                if (i > 0) { Loc.NoteMissing(ch[0], key); }
+                return v;
+            }
+        }
+        Loc.NoteMissing(ch[0], key);
         return dflt;
     }
 
@@ -60,20 +124,12 @@ public class Loc {
     public static string F(string key, string a0, string a1) { List<string> a = Loc.Args1(a0); a.Add(a1); return Loc.Format(Loc.T(key), a); }
     public static string F(string key, string a0, string a1, string a2) { List<string> a = Loc.Args1(a0); a.Add(a1); a.Add(a2); return Loc.Format(Loc.T(key), a); }
     public static string FList(string key, List<string> args) { return Loc.Format(Loc.T(key), args); }
-
-    // 具名占位：names[i] 对应 vals[i]。
     public static string Fn(string key, List<string> names, List<string> vals) { return Loc.FormatNamed(Loc.T(key), names, vals); }
 
     static List<string> Args1(string a0) { List<string> a = new List<string>(); a.Add(a0); return a; }
 
-    // 位置占位 {0}{1}…
-    public static string Format(string tpl, List<string> args) {
-        return Loc.Render(tpl, null, args);
-    }
-
-    public static string FormatNamed(string tpl, List<string> names, List<string> vals) {
-        return Loc.Render(tpl, names, vals);
-    }
+    public static string Format(string tpl, List<string> args) { return Loc.Render(tpl, null, args); }
+    public static string FormatNamed(string tpl, List<string> names, List<string> vals) { return Loc.Render(tpl, names, vals); }
 
     static string Render(string tpl, List<string> names, List<string> vals) {
         if (tpl == null) { return ""; }
@@ -88,8 +144,7 @@ public class Loc {
             if (b == 123) {
                 int close = tpl.IndexOf("}", i + 1);
                 if (close > i + 1) {
-                    string name = tpl.Substring(i + 1, close - i - 1);
-                    string rep = Loc.Lookup(name, names, vals);
+                    string rep = Loc.Lookup(tpl.Substring(i + 1, close - i - 1), names, vals);
                     if (rep != null) {
                         o = o + tpl.Substring(run, i - run) + rep;
                         i = close + 1;
@@ -120,6 +175,94 @@ public class Loc {
         return null;
     }
 
+    // ---- 语言列表 / 母语名 ----
+
+    // Supported 中语言包实际存在的（按 Supported 顺序）；qps 不列出（用 ZAN_LANG=qps 打开）。
+    public static List<string> Available() {
+        List<string> r = new List<string>();
+        for (int i = 0; i < Loc.Supported.Length; i = i + 1) {
+            if (Loc.PackExists(Loc.Supported[i])) { r.Add(Loc.Supported[i]); }
+        }
+        if (r.Count == 0) { r.Add(Loc.Source); }
+        return r;
+    }
+
+    // 设置界面"语言"选项的下一项（循环）。
+    public static string Next(string code, int dir) {
+        List<string> a = Loc.Available();
+        int i = a.IndexOf(code);
+        if (i < 0) { return a[0]; }
+        int n = a.Count;
+        return a[((i + dir) % n + n) % n];
+    }
+
+    public static string NativeName(string code) {
+        if (code == "zh-Hans") { return "简体中文"; }
+        if (code == "zh-Hant") { return "繁體中文"; }
+        if (code == "en") { return "English"; }
+        if (code == "ja") { return "日本語"; }
+        if (code == "ko") { return "한국어"; }
+        if (code == "ru") { return "Русский"; }
+        if (code == "de") { return "Deutsch"; }
+        if (code == "fr") { return "Français"; }
+        if (code == "es") { return "Español"; }
+        if (code == "pt-BR") { return "Português (Brasil)"; }
+        if (code == "qps") { return "[Ƥšéûðô]"; }
+        return code;
+    }
+
+    // Steam 的 API 语言名（ISteamApps::GetCurrentGameLanguage 的返回值 / 商店页语言名）→ 我们的代码。
+    public static string FromSteam(string steamLang) {
+        string[] m = new string[] { "schinese", "zh-Hans", "tchinese", "zh-Hant", "english", "en", "japanese", "ja", "koreana", "ko",
+            "russian", "ru", "german", "de", "french", "fr", "spanish", "es", "latam", "es", "brazilian", "pt-BR", "portuguese", "pt-BR" };
+        for (int i = 0; i + 1 < m.Length; i = i + 2) { if (m[i] == steamLang) { return m[i + 1]; } }
+        return "";
+    }
+
+    // ---- 系统语言 ----
+
+    // 原始系统语言标签（如 "zh-Hans-CN" / "zh-TW" / "pt_BR.UTF-8"）；拿不到返回 ""。
+    public static string SystemLanguage() {
+        #if MACOS
+        return SysLocale.Mac();
+        #elif WINDOWS
+        return SysLocale.Win();
+        #else
+        return SysLocale.Posix();
+        #endif
+    }
+
+    // 把系统标签映射到 available 中的语言：zh-Hant/TW/HK/MO → zh-Hant，其余 zh → zh-Hans，pt* → pt-BR，
+    // 其他按主语言子标签；都不行 → en → zh-Hans → available[0]。
+    public static string Match(string tag, List<string> available) {
+        string t = tag == null ? "" : tag.Trim();
+        int cut = t.IndexOf(".");
+        if (cut >= 0) { t = t.Substring(0, cut); }
+        cut = t.IndexOf("@");
+        if (cut >= 0) { t = t.Substring(0, cut); }
+        t = t.Replace("_", "-").ToLower();
+        string want = "";
+        if (t.StartsWith("zh")) {
+            bool hant = t.IndexOf("hant") >= 0 || t.EndsWith("-tw") || t.EndsWith("-hk") || t.EndsWith("-mo");
+            if (t.IndexOf("hans") >= 0) { hant = false; }
+            want = hant ? "zh-Hant" : "zh-Hans";
+        } else if (t.StartsWith("pt")) {
+            want = "pt-BR";
+        } else {
+            string primary = t;
+            int dash = primary.IndexOf("-");
+            if (dash >= 0) { primary = primary.Substring(0, dash); }
+            for (int i = 0; i < Loc.Supported.Length; i = i + 1) {
+                if (Loc.Supported[i].ToLower() == primary) { want = Loc.Supported[i]; }
+            }
+        }
+        if (want != "" && available.IndexOf(want) >= 0) { return want; }
+        if (want == "zh-Hant" && available.IndexOf("zh-Hans") >= 0) { return "zh-Hans"; }
+        if (available.IndexOf(Loc.Fallback) >= 0) { return Loc.Fallback; }
+        if (available.IndexOf(Loc.Source) >= 0) { return Loc.Source; }
+        return available.Count > 0 ? available[0] : Loc.Source;
+    }
+
     // ---- 缺失键 ----
 
     static void NoteMissing(string lang, string key) {
@@ -133,7 +276,7 @@ public class Loc {
     public static List<string> Missing() { return Loc.missing; }
     public static void ClearMissing() { Loc.missing.Clear(); }
 
-    // 写成 JSON：{"zh":["key1","key2"],...}；没有缺失时返回 false 且不写文件。
+    // 写成 JSON：{"ja":["key1","key2"],...}；没有缺失时返回 false 且不写文件。
     public static bool WriteMissingReport(string path) {
         if (Loc.missing.Count == 0) { return false; }
         JsonValue root = JsonValue.NewObject();
@@ -141,15 +284,14 @@ public class Loc {
             string m = Loc.missing[i];
             int tab = m.IndexOf("\t");
             string lang = m.Substring(0, tab);
-            string key = m.Substring(tab + 1);
             JsonValue arr = root.Get(lang);
             if (arr == null) { arr = JsonValue.NewArray(); root.Put(lang, arr); }
-            arr.AppendStr(key);
+            arr.AppendStr(m.Substring(tab + 1));
         }
         return SafeSave.WriteText(path, root.PrettyToJson());
     }
 
-    // 静态比对：baseCode 包里有、targetCode 包里没有的键（发版前跑一遍）。
+    // 静态比对：baseCode 包里有、targetCode 包里没有的键。完整检查用 tools/loc_check.py。
     public static List<string> Compare(string baseCode, string targetCode) {
         List<string> r = new List<string>();
         Dictionary<string, string> a = Lang.Pack(baseCode);
@@ -162,4 +304,53 @@ public class Loc {
         }
         return r;
     }
+}
+
+// 系统 UI 语言读取（每个平台一种）。
+public class SysLocale {
+    public static string Posix() {
+        string[] vars = new string[] { "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" };
+        for (int i = 0; i < vars.Length; i = i + 1) {
+            string v = Environment.GetEnvironmentVariable(vars[i]);
+            if (v == null || v == "") { continue; }
+            int colon = v.IndexOf(":");
+            if (colon >= 0) { v = v.Substring(0, colon); }
+            if (v == "C" || v == "POSIX" || v.StartsWith("C.")) { continue; }
+            return v;
+        }
+        return "";
+    }
+
+    #if MACOS
+    // [[NSLocale preferredLanguages] firstObject] —— 用户在"系统设置 › 语言与地区"里排第一的语言。
+    public static string Mac() {
+        nint cls = ObjC.Class("NSLocale");
+        if (cls == 0) {
+            // 无窗口程序（测试 / 工具）不一定链了 Foundation：运行期加载后再取。
+            Interop.Load("/System/Library/Frameworks/Foundation.framework/Foundation");
+            cls = ObjC.Class("NSLocale");
+        }
+        if (cls == 0) { return SysLocale.Posix(); }
+        nint arr = ObjC.Send(cls, ObjC.Sel("preferredLanguages"));
+        if (arr == 0 || ObjC.SendL(arr, ObjC.Sel("count")) <= 0) { return SysLocale.Posix(); }
+        nint s = ObjC.SendPL(arr, ObjC.Sel("objectAtIndex:"), 0L);
+        nint utf8 = ObjC.Send(s, ObjC.Sel("UTF8String"));
+        if (utf8 == 0) { return SysLocale.Posix(); }
+        return Marshal.PtrToStringUtf8(utf8);
+    }
+    #endif
+
+    #if WINDOWS
+    [DllImport("kernel32", EntryPoint = "GetUserDefaultLocaleName")]
+    static extern int GetUserDefaultLocaleName(nint buf, int cch);
+
+    // 【未实测】GetUserDefaultLocaleName → "zh-CN" / "zh-TW" / "pt-BR"。
+    public static string Win() {
+        nint buf = NativeMemory.Alloc(85 * 2);
+        int n = GetUserDefaultLocaleName(buf, 85);
+        string r = n > 1 ? Marshal.PtrToStringUni(buf) : "";
+        NativeMemory.Free(buf);
+        return r;
+    }
+    #endif
 }

@@ -1,0 +1,65 @@
+using System;
+using System.Collections.Generic;
+using Platform;
+
+public class TextFitTests {
+    // 假量字：CJK/全角 1.0×字号，其他 0.5×字号（等宽近似，结果可预测）。
+    public static double M(string s, double size) {
+        List<string> cs = TextFit.Chars(s);
+        double w = 0;
+        for (int i = 0; i < cs.Count; i = i + 1) {
+            int cp = TextFit.CodePoint(cs[i]);
+            w = w + (cp >= 0x2E80 ? size : size * 0.5);
+        }
+        return w;
+    }
+
+    static string J(List<string> l) {
+        string r = "";
+        for (int i = 0; i < l.Count; i = i + 1) { r = r + (i > 0 ? "|" : "") + l[i]; }
+        return r;
+    }
+
+    public static void Run() {
+        TextMeasureFn m = TextFitTests.M;
+        // 西文按词换行：字号 10 → 每字 5，宽 60 = 12 字
+        Tst.Check(TextFitTests.J(TextFit.Wrap("the quick brown fox jumps", 60, 10, m)) == "the quick|brown fox|jumps", "latin word wrap");
+        // 超长单词硬断
+        Tst.Check(TextFitTests.J(TextFit.Wrap("abcdefghijklmnop", 40, 10, m)) == "abcdefgh|ijklmnop", "long word hard break");
+        // 中文按字换行，宽 40 = 4 字
+        Tst.Check(TextFitTests.J(TextFit.Wrap("春眠不觉晓处处闻啼鸟", 40, 10, m)) == "春眠不觉|晓处处闻|啼鸟", "cjk char wrap");
+        // 避头：句号不放行首（跟前一字走，允许略超）→ "一二三" + "四。" 的。粘在四后
+        Tst.Check(TextFitTests.J(TextFit.Wrap("一二三四。五六", 40, 10, m)) == "一二三|四。五六", "kinsoku no line-start");
+        // 避尾：「 不放行尾
+        Tst.Check(TextFitTests.J(TextFit.Wrap("一二三「四五」", 40, 10, m)) == "一二三|「四五」", "kinsoku no line-end");
+        // 中英混排："按 Space" 正好 40
+        Tst.Check(TextFitTests.J(TextFit.Wrap("按 Space 跳跃", 40, 10, m)) == "按 Space|跳跃", "mixed");
+        // 韩文按空格断
+        Tst.Check(TextFitTests.J(TextFit.Wrap("게임 시작 하기", 40, 10, m)) == "게임|시작|하기", "hangul by spaces");
+        // 强制换行
+        FitResult nl = TextFit.Layout("第一行\n第二行", 999, 10, m);
+        Tst.Check(nl.lines.Count == 2 && nl.lines[1] == "第二行", "newline");
+
+        // Fit：放得下 → 不缩
+        FitResult a = TextFit.Fit("开始游戏", 100, 30, 20, 10, m);
+        Tst.Check(a.fits && a.size == 20 && a.lines.Count == 1, "fits at full size");
+        // 宽度不够但高度够 → 换行不缩
+        FitResult b = TextFit.Fit("开始游戏开始游戏", 80, 60, 20, 10, m);
+        Tst.Check(b.fits && b.size == 20 && b.lines.Count == 2, "wrap keeps size");
+        // 单行高度 → 缩小字号
+        FitResult c = TextFit.Fit("Start the adventure now", 120, 25, 20, 8, m);
+        Tst.Check(c.fits && c.size < 20 && c.size >= 8 && c.width <= 120 && c.height <= 25, "shrinks to fit");
+        // 最小字号仍放不下 → 截断加省略号
+        FitResult d = TextFit.Fit("这是一段非常非常非常非常长的说明文字需要被截断", 60, 12, 10, 9, m);
+        Tst.Check(!d.fits && d.truncated && d.lines.Count == 1 && d.lines[0].EndsWith("…") && d.width <= 60, "ellipsis");
+        Tst.Check(d.size == 9, "stops at min size");
+        // 不截断模式
+        FitResult e = TextFit.FitEx("这是一段非常非常非常非常长的说明文字", 60, 12, 10, 9, m, false);
+        Tst.Check(!e.fits && !e.truncated && e.lines.Count > 1, "no ellipsis mode");
+        // 只限宽（maxH<=0）
+        FitResult f = TextFit.Fit("Settings", 30, 0, 20, 6, m);
+        Tst.Check(f.fits && !f.brokeWord && f.lines.Count == 1 && f.width <= 30 && f.size <= 7.5, "width-only shrink (no word break)");
+        FitResult g = TextFit.Fit("Antidisestablishment", 30, 0, 20, 10, m);
+        Tst.Check(g.size == 10 && g.brokeWord && g.width <= 30, "hard break only at min size");
+    }
+}

@@ -23,6 +23,7 @@ public class Tests {
         string langDir = Environment.GetEnvironmentVariable("PLATFORM_TEST_LANG");
         if (langDir == null || langDir == "") { langDir = "tests/lang"; }
         LocTests.Run(langDir);
+        TextFitTests.Run();
         DisplayTests.Run();
         Console.WriteLine("passed " + Convert.ToString(Tst.passes) + ", failed " + Convert.ToString(Tst.fails));
         Directory.DeleteRecursive(tmp);

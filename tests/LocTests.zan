@@ -5,29 +5,75 @@ using Platform;
 
 public class LocTests {
     public static void Run(string langDir) {
-        Loc.InitDir(langDir, "");
-        Tst.Check(Loc.T("menu.start") == "menu.start", "source lang returns key");
-        Tst.Check(Loc.Missing().Count == 0, "source lang no missing");
-        Loc.SetLanguage("zh");
-        Tst.Check(Loc.T("menu.start") == "开始游戏", "zh lookup");
+        Loc.InitDir(langDir, "zh-Hans");
+        Tst.Check(Loc.Language() == "zh-Hans" && Loc.T("menu.start") == "开始游戏", "source lookup");
         Tst.Check(Loc.F("hud.gold", "120") == "金币：120", "positional");
         Tst.Check(Loc.F("hud.pair", "甲", "乙") == "甲 对 乙，{不是占位}", "two args + escape");
         List<string> n = new List<string>(); n.Add("name"); n.Add("day");
         List<string> v = new List<string>(); v.Add("阿青"); v.Add("3");
         Tst.Check(Loc.Fn("greet", n, v) == "你好，阿青！今天是第 3 天", "named");
-        Tst.Check(Loc.Format("{0}{1}{2}", Loc_Args("a", "b")) == "ab{2}", "unknown placeholder kept");
+        Tst.Check(Loc.Format("{0}{1}{2}", LocTests.Args("a", "b")) == "ab{2}", "unknown placeholder kept");
         Tst.Check(Loc.Format("{x} {", null) == "{x} {", "no args");
         Tst.Check(KeyNames.Display(Vk.Space) == "空格", "key display localized");
-        Tst.Check(Loc.T("menu.quit") == "menu.quit", "missing returns key");
-        Tst.Check(Loc.TOr("menu.quit", "退出") == "退出", "missing fallback");
-        Tst.Check(Loc.Missing().Count == 1 && Loc.Missing()[0] == "zh\tmenu.quit", "missing recorded once");
+
+        // 回退链：ja → en → zh-Hans → 缺省值
+        Loc.ClearMissing();
+        Loc.SetLanguage("ja");
+        Tst.Check(Loc.Chain().Count == 3 && Loc.Chain()[1] == "en" && Loc.Chain()[2] == "zh-Hans", "chain");
+        Tst.Check(Loc.T("menu.start") == "ゲーム開始", "ja hit");
+        Tst.Check(Loc.T("menu.quit") == "Quit", "ja -> en");
+        Tst.Check(Loc.T("menu.only_zh") == "只有中文", "ja -> zh-Hans");
+        Tst.Check(Loc.T("nowhere") == "nowhere" && Loc.TOr("nowhere", "缺省") == "缺省", "-> key / default");
+        Tst.Check(Loc.Fn("greet", n, v) == "こんにちは、阿青！3日目", "ja named");
+        Tst.Check(Loc.Missing().Count == 3 && Loc.Missing()[0] == "ja\tmenu.quit", "missing recorded (incl. fallback hits)");
         string rep = AppPaths.File("loc-missing.json");
-        Tst.Check(Loc.WriteMissingReport(rep) && File.ReadAllText(rep).IndexOf("menu.quit") >= 0, "missing report");
-        List<string> diff = Loc.Compare("en", "zh");
-        Tst.Check(diff.Count == 1 && diff[0] == "menu.quit", "compare packs");
-        Tst.Check(!Loc.Has("menu.quit") && Loc.Has("greet"), "has");
+        Tst.Check(Loc.WriteMissingReport(rep) && File.ReadAllText(rep).IndexOf("menu.only_zh") >= 0, "missing report");
+        Tst.Check(!Loc.Has("menu.quit") && Loc.Has("greet"), "has (current only)");
+        List<string> diff = Loc.Compare("zh-Hans", "ja");
+        Tst.Check(diff.Count == 3, "compare packs");
+
+        // 中文变体先回退简体；源语言缺键直接用调用方缺省值（不掉到英文）
+        Loc.SetLanguage("zh-Hant");
+        Tst.Check(Loc.Chain()[1] == "zh-Hans" && Loc.T("menu.only_zh") == "只有中文", "zh-Hant -> zh-Hans first");
+        Loc.SetLanguage("zh-Hans");
+        Tst.Check(Loc.Chain().Count == 1 && Loc.TOr("only.en.key", "中文缺省") == "中文缺省", "source never falls to en");
         Loc.SetLanguage("");
+        Tst.Check(Loc.Language() == "zh-Hans", "empty = source");
+        // 不存在的语言 → 全走回退
+        Loc.SetLanguage("de");
+        Tst.Check(Loc.T("menu.start") == "Start", "missing pack -> en");
+
+        // 可用语言 / 母语名 / 循环
+        List<string> av = Loc.Available();
+        Tst.Check(av.Count == 3 && av[0] == "zh-Hans" && av[1] == "en" && av[2] == "ja", "available in Supported order");
+        Tst.Check(Loc.Next("ja", 1) == "zh-Hans" && Loc.Next("zh-Hans", -1) == "ja", "next cycles");
+        Tst.Check(Loc.NativeName("ja") == "日本語" && Loc.NativeName("ru") == "Русский" && Loc.NativeName("pt-BR") == "Português (Brasil)", "native names");
+        Tst.Check(Loc.FromSteam("schinese") == "zh-Hans" && Loc.FromSteam("brazilian") == "pt-BR" && Loc.FromSteam("koreana") == "ko", "steam names");
+
+        // 系统语言匹配
+        List<string> all = new List<string>();
+        for (int i = 0; i < Loc.Supported.Length; i = i + 1) { all.Add(Loc.Supported[i]); }
+        Tst.Check(Loc.Match("zh-Hans-CN", all) == "zh-Hans", "mac zh-Hans-CN");
+        Tst.Check(Loc.Match("zh-Hant-TW", all) == "zh-Hant", "mac zh-Hant-TW");
+        Tst.Check(Loc.Match("zh-TW", all) == "zh-Hant" && Loc.Match("zh-HK", all) == "zh-Hant" && Loc.Match("zh-CN", all) == "zh-Hans", "win zh");
+        Tst.Check(Loc.Match("zh_CN.UTF-8", all) == "zh-Hans" && Loc.Match("pt_BR.UTF-8", all) == "pt-BR", "posix");
+        Tst.Check(Loc.Match("pt-PT", all) == "pt-BR" && Loc.Match("ja-JP", all) == "ja" && Loc.Match("de_AT@euro", all) == "de", "region variants");
+        Tst.Check(Loc.Match("it-IT", all) == "en" && Loc.Match("", all) == "en", "unsupported -> en");
+        Tst.Check(Loc.Match("zh-TW", av) == "zh-Hans" && Loc.Match("ko-KR", av) == "en", "unavailable fallbacks");
+        Console.WriteLine("system language: '" + Loc.SystemLanguage() + "' -> " + Loc.Match(Loc.SystemLanguage(), all));
+        Tst.Check(Loc.SystemLanguage() != "", "system language detected");
+
+        // Choose：空设置 → 自动；有效设置保留；无效设置 → 自动
+        Settings s = new Settings(AppPaths.File("loc-settings.json"));
+        s.language = "";
+        string got = Loc.Choose(s);
+        Tst.Check(got == Loc.Match(Loc.SystemLanguage(), av) && s.language == got, "choose auto");
+        s.language = "ja";
+        Tst.Check(Loc.Choose(s) == "ja" && Loc.Language() == "ja", "choose keeps setting");
+        s.language = "xx";
+        Tst.Check(Loc.Choose(s) != "xx", "choose rejects unknown");
+        Loc.SetLanguage("zh-Hans");
     }
 
-    static List<string> Loc_Args(string a, string b) { List<string> r = new List<string>(); r.Add(a); r.Add(b); return r; }
+    static List<string> Args(string a, string b) { List<string> r = new List<string>(); r.Add(a); r.Add(b); return r; }
 }

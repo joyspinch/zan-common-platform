@@ -1,0 +1,12 @@
+{
+  "demo.title": "Demo de la capa de plataforma",
+  "demo.mode": "Modo de pantalla: {0}",
+  "demo.fps": "Límite de FPS: {0} (medido {1} ms/fotograma)",
+  "demo.lang": "Idioma: {0}",
+  "demo.keys": "F11 pantalla completa · R cambiar salto · 1/2/3 límite no/30/60 · M silencio · L idioma · Esc salir",
+  "demo.jump": "Tecla de salto: {0}",
+  "demo.listen": "Pulsa la nueva tecla de salto (Esc cancela)…",
+  "demo.saved": "Archivo de ajustes: {0}",
+  "demo.unlimited": "sin límite",
+  "key.Space": "Espacio"
+}

@@ -1,0 +1,12 @@
+{
+  "demo.title": "平台層示範",
+  "demo.mode": "顯示模式：{0}",
+  "demo.fps": "幀率上限：{0}（實測 {1} 毫秒/幀）",
+  "demo.lang": "語言：{0}",
+  "demo.keys": "F11 全螢幕 · R 改跳躍鍵 · 1/2/3 幀率 不限/30/60 · M 靜音 · L 切換語言 · Esc 離開",
+  "demo.jump": "跳躍鍵：{0}",
+  "demo.listen": "請按新的跳躍鍵（Esc 取消）…",
+  "demo.saved": "設定檔：{0}",
+  "demo.unlimited": "不限",
+  "key.Space": "空白鍵"
+}

@@ -1,10 +1,4 @@
 {
-  "menu.start": "Start",
-  "hud.gold": "Gold: {0}",
-  "hud.pair": "{0} vs {1}, {{literal}}",
-  "greet": "Hello, {name}! Day {day}",
-  "key.Space": "Space",
-  "menu.quit": "Quit",
   "demo.title": "Platform layer demo",
   "demo.mode": "Display mode: {0}",
   "demo.fps": "FPS cap: {0} (measured {1} ms/frame)",
@@ -13,5 +7,6 @@
   "demo.jump": "Jump key: {0}",
   "demo.listen": "Press the new jump key (Esc cancels)…",
   "demo.saved": "Settings file: {0}",
-  "demo.unlimited": "none"
+  "demo.unlimited": "none",
+  "key.Space": "Space"
 }

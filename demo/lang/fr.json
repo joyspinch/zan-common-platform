@@ -1,0 +1,12 @@
+{
+  "demo.title": "Démo de la couche plateforme",
+  "demo.mode": "Mode d'affichage : {0}",
+  "demo.fps": "Limite d'IPS : {0} (mesuré {1} ms/image)",
+  "demo.lang": "Langue : {0}",
+  "demo.keys": "F11 plein écran · R changer le saut · 1/2/3 limite aucune/30/60 · M muet · L langue · Échap quitter",
+  "demo.jump": "Touche de saut : {0}",
+  "demo.listen": "Appuyez sur la nouvelle touche de saut (Échap annule)…",
+  "demo.saved": "Fichier de paramètres : {0}",
+  "demo.unlimited": "aucune",
+  "key.Space": "Espace"
+}

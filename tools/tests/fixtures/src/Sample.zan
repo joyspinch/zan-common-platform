@@ -1,0 +1,15 @@
+using System;
+// 注释里的中文不算
+public class Sample {
+    /* 块注释里的中文也不算 */
+    public static string A() { return "开始游戏"; }
+    public static string B(int n) { return "金币：" + Convert.ToString(n); }
+    public static string C() { return Loc.TOr("menu.start", "开始游戏"); }
+    public static string D() { return Tr.T("hud.title", "标题"); }
+    public static void E() { Console.WriteLine("调试信息"); }
+    public static string F() { return "带\"引号\"的中文"; }
+    public static char G() { return '"'; }
+    public static string H() { return "english only"; }
+    public static string I() { return Loc.TOr("dup", "甲"); }
+    public static string J() { return Loc.TOr("dup", "乙"); }
+}

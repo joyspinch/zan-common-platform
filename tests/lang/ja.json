@@ -1,0 +1,6 @@
+{
+  "menu.start": "ゲーム開始",
+  "hud.gold": "ゴールド：{0}",
+  "greet": "こんにちは、{name}！{day}日目",
+  "key.Space": "スペース"
+}

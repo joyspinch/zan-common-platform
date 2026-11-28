@@ -1,5 +1,7 @@
 {
   "menu.start": "开始游戏",
+  "menu.quit": "退出",
+  "menu.only_zh": "只有中文",
   "hud.gold": "金币：{0}",
   "hud.pair": "{0} 对 {1}，{{不是占位}}",
   "greet": "你好，{name}！今天是第 {day} 天",

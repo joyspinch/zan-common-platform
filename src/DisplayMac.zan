@@ -18,6 +18,8 @@ public class ObjC {
     [DllImport("objc", EntryPoint = "objc_msgSend")]
     public static extern long SendL(nint obj, nint sel);
     [DllImport("objc", EntryPoint = "objc_msgSend")]
+    public static extern nint SendPL(nint obj, nint sel, long a);
+    [DllImport("objc", EntryPoint = "objc_msgSend")]
     public static extern void SendVL(nint obj, nint sel, long a);
 }
 

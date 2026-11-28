@@ -1,0 +1,6 @@
+{
+  "menu.start": "开始游戏",
+  "hud.gold": "金币：{0}",
+  "greet": "你好，{name}！",
+  "help.long": "按空格跳跃"
+}

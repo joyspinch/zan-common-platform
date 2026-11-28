@@ -1,0 +1,6 @@
+{
+  "menu.start": "Start",
+  "hud.gold": "Gold: {0}",
+  "greet": "Hello, {name}!",
+  "help.long": "Press the space bar to jump over the obstacles in front of you"
+}

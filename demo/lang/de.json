@@ -1,0 +1,12 @@
+{
+  "demo.title": "Demo der Plattformschicht",
+  "demo.mode": "Anzeigemodus: {0}",
+  "demo.fps": "FPS-Limit: {0} (gemessen {1} ms/Frame)",
+  "demo.lang": "Sprache: {0}",
+  "demo.keys": "F11 Vollbild · R Sprungtaste ändern · 1/2/3 Limit aus/30/60 · M Ton aus · L Sprache · Esc Beenden",
+  "demo.jump": "Sprungtaste: {0}",
+  "demo.listen": "Neue Sprungtaste drücken (Esc bricht ab) …",
+  "demo.saved": "Einstellungsdatei: {0}",
+  "demo.unlimited": "aus",
+  "key.Space": "Leertaste"
+}

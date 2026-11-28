@@ -1,0 +1,12 @@
+{
+  "demo.title": "Demo da camada de plataforma",
+  "demo.mode": "Modo de tela: {0}",
+  "demo.fps": "Limite de FPS: {0} (medido {1} ms/quadro)",
+  "demo.lang": "Idioma: {0}",
+  "demo.keys": "F11 tela cheia · R mudar pulo · 1/2/3 limite nenhum/30/60 · M mudo · L idioma · Esc sair",
+  "demo.jump": "Tecla de pulo: {0}",
+  "demo.listen": "Pressione a nova tecla de pulo (Esc cancela)…",
+  "demo.saved": "Arquivo de configurações: {0}",
+  "demo.unlimited": "sem limite",
+  "key.Space": "Espaço"
+}
