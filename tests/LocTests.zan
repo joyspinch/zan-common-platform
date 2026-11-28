@@ -12,6 +12,7 @@ public class LocTests {
         List<string> n = new List<string>(); n.Add("name"); n.Add("day");
         List<string> v = new List<string>(); v.Add("阿青"); v.Add("3");
         Tst.Check(Loc.Fn("greet", n, v) == "你好，阿青！今天是第 3 天", "named");
+        Tst.Check(Loc.FOr("hud.gold", "X{0}", "5") == "金币：5" && Loc.FOr("no.such", "缺省 {0}/{1}", "a", "b") == "缺省 a/b", "FOr");
         Tst.Check(Loc.Format("{0}{1}{2}", LocTests.Args("a", "b")) == "ab{2}", "unknown placeholder kept");
         Tst.Check(Loc.Format("{x} {", null) == "{x} {", "no args");
         Tst.Check(KeyNames.Display(Vk.Space) == "空格", "key display localized");

@@ -7,13 +7,16 @@
 common/platform/
   src/            ← 游戏只引这个目录
     AppPaths.zan  SafeSave.zan  Checksum.zan
-    Settings.zan  KeyRebind.zan  Keys.zan  Loc.zan
+    Settings.zan  KeyRebind.zan  Keys.zan  Loc.zan  TextFit.zan
     Display.zan  DisplayTypes.zan  DisplayMac.zan  DisplayWin.zan  DisplayX11.zan  FrameLimiter.zan
   tests/          无头测试（./tests/run.sh）
   demo/           最小演示（./demo/build.sh；DEMO_AUTO=1 自检）
   xcheck/         Windows / Linux 交叉类型检查（./xcheck/xcheck.sh）
+  tools/loc.py + loc-extract / loc-check / loc-pseudo / loc-fonts   多语言工具（tools/tests/test_loc.py）
   tools/bake_cjk_font_ofl.py   只接受 OFL 字体的 CJK 位图字库烘焙
 ```
+
+> **游戏接入多语言** 见下文 [多语言：游戏接入](#多语言游戏接入)。
 
 ## 各模块状态
 
@@ -21,8 +24,9 @@ common/platform/
 |---|---|---|---|
 | AppPaths | **实测** | 规则有单测（纯函数），未上机 | 规则有单测，未上机 |
 | SafeSave | **实测**（含模拟崩溃） | 未上机；底层 `File.Move` = `MoveFileExW(REPLACE_EXISTING)` | 未上机；底层 `rename` + fsync |
-| Settings / KeyRebind / Loc | **实测**（平台无关） | 同左（纯 Zan） | 同左 |
-| Display 全屏切换 | **实测**：`toggleFullScreen:` 进/出原生全屏（styleMask 12→16396→12） | **未实测**：无边框铺满 + `ChangeDisplaySettingsExA` 独占 | **未实测**：`_NET_WM_STATE_FULLSCREEN` |
+| Settings / KeyRebind / Loc / TextFit | **实测**（平台无关） | 同左（纯 Zan） | 同左 |
+| 系统语言检测 | **实测**（`NSLocale preferredLanguages` → `zh-Hans-US`） | **未实测**（`GetUserDefaultLocaleName`） | 读 `LANGUAGE/LC_ALL/LC_MESSAGES/LANG`，规则有单测 |
+| Display 全屏切换 | **实测**：`toggleFullScreen:` 进/出原生全屏（styleMask 12→16396→12；`DEMO_AUTO=1` 真窗口自检全过） | **未实测**：无边框铺满 + `ChangeDisplaySettingsExA` 独占 | **未实测**：`_NET_WM_STATE_FULLSCREEN` |
 | Display 显示器/分辨率枚举 | **实测**（CoreGraphics，运行期加载） | **未实测**（EnumDisplayDevicesA / EnumDisplaySettingsA） | **未实测**，只报当前 X screen 尺寸 |
 | vsync 开关 | 不可控 | 不可控 | 不可控 |
 | FrameLimiter | **实测**（60fps×30 帧 = 502–504ms） | 纯 Zan，未上机 | 纯 Zan，未上机 |
@@ -130,16 +134,8 @@ rb.Begin("jump", 0);                      // 监听：下一个键绑到 jump �
 `Feed` 返回 `Bound / Cancelled（Esc）/ Rejected / Unchanged`；`conflicts` 是这次涉及的冲突动作。冲突策略 `policy`：`Swap`（默认，对方换成你的旧键）/ `Steal`（从对方摘掉）/ `Reject` / `Allow`。`AllConflicts()` 做全表检查；`ResetAction / ResetAll` 恢复默认；默认 `autoSave = true`。
 键码是 Windows VK 码（三平台驱动统一），常量见 `Vk`；`KeyNames.Id / Parse / Display`（Display 会查语言包里的 `key.<ID>`）。
 
-### Loc（基于 `System.Globalization.Lang`）
-| 调用 | 说明 |
-|---|---|
-| `Init(dirs, code)` / `InitDir(dir, code)` / `SetLanguage(code)` | 语言包 `<dir>/<code>.json` 平铺键值 |
-| `T(key)` / `TOr(key, dflt)` | 缺失时记录，并回退 key / dflt |
-| `F(key, a0[, a1[, a2]])` / `FList(key, list)` | `{0}{1}` 位置占位 |
-| `Fn(key, names, vals)` / `FormatNamed(tpl, …)` | `{name}` 具名占位 |
-| `{{` `}}` | 字面花括号；不认识的占位原样保留 |
-| `Missing()` / `WriteMissingReport(path)` | 本次运行遇到的缺失键（`{"zh":["k1",…]}`）；`logMissing = true` 时实时打印 |
-| `Compare(base, target)` | 静态比对两个包，发版前跑一遍 |
+### Loc / TextFit
+见 [多语言：游戏接入](#多语言游戏接入)。
 
 ### Display / FrameLimiter
 | 调用 | 说明 |
@@ -160,6 +156,122 @@ rb.Begin("jump", 0);                      // 监听：下一个键绑到 jump �
 - **Linux（未实测）**：运行期加载 `libX11.so.6`，单独开一个 Display 连接，向根窗口发 `_NET_WM_STATE` ClientMessage（与引擎自己做最大化的方式相同）。不用 XRandR 改分辨率，独占降级为无边框；显示器枚举只返回当前 X screen。
 
 **vsync**：Zan 宿主每帧都按显示器刷新出帧（`RequestAnimationFrame` / `TakeDisplayFrame`），驱动里把交换间隔固定成 0、自己掐节拍，游戏侧没有开关。所以 `Settings.vsync` 只记录玩家偏好，"关 vsync" 的效果无法实现。上限可以用 FrameLimiter 设（只在低于刷新率时生效，例如 60Hz 屏限 30）。
+
+---
+
+## 多语言：游戏接入
+
+### 约定
+
+| 代码 | 母语名（`Loc.NativeName`） | 代码 | 母语名 |
+|---|---|---|---|
+| `zh-Hans` | 简体中文（**源语言**） | `ru` | Русский |
+| `zh-Hant` | 繁體中文 | `de` | Deutsch |
+| `en` | English | `fr` | Français |
+| `ja` | 日本語 | `es` | Español |
+| `ko` | 한국어 | `pt-BR` | Português (Brasil) |
+
+- **文件**：每个游戏 `lang/<code>.json`，平铺 `{"键": "译文"}`，UTF-8（有没有 BOM 都行）。键用 `模块.含义`（`menu.start`、`relic.fireball.desc`）。`lang/zh-Hans.json` 是完整底本，翻译以它为准。
+- **占位符**：`{0}{1}…` 或 `{name}`，各语言集合必须一致（loc-check 会查）；`{{` `}}` 表示字面花括号；换行写 `\n`。**不要拼接句子**，语序因语言而异，改用模板。
+- **随包分发**：build.sh 的 zanc 参数加 `--embed lang=lang`，语言包会烤进可执行文件（加密存放），三平台一致。运行期 `File` / `Lang` 先读内嵌副本，与工作目录无关（已实测从任意目录启动都能读到）。
+  - `tools/release/package-mac.sh` **不会**复制游戏目录下的 `lang/`：它只放 exe、dylib，以及 `--resources/--extra` 显式给的东西。改成内嵌后**不需要改 tools/release**，也不要用 `--resources lang`：那样会进 `Contents/Resources/lang`，而 Loc 找的是相对路径 `lang/`，找不到。Linux / Windows 打包同理。
+  - 内嵌副本优先于盘上的同名文件。译者想不重新编译就热测，用 `ZAN_LANG_DIR=/绝对路径/lang`：这个目录排在内嵌的 `lang` 前面。
+- **查找顺序**：当前语言 → `en` → `zh-Hans` → 代码里的中文缺省值（`TOr` 的第二个参数；`T` 是键本身）。
+  - 有两处偏离"当前 → en → zh-Hans"：中文变体（`zh-Hant`、旧代码 `zh`）先回退 `zh-Hans` 再 `en`，繁体用户看简体比看英文好；源语言 `zh-Hans` 只查自己，缺键直接用代码里的中文，不会掉到英文。
+- **首次启动**：`settings.language` 为空时按系统语言自动选，选中的语言必须有包，否则 → en → zh-Hans。
+  - macOS 用 `NSLocale preferredLanguages`（实测 `zh-Hans-US` → zh-Hans）；Windows 用 `GetUserDefaultLocaleName`（未实测）；Linux 读 `LANGUAGE / LC_ALL / LC_MESSAGES / LANG`。
+  - 映射规则：`zh-TW/HK/MO/Hant` → zh-Hant，其余 `zh*` → zh-Hans，`pt*` → pt-BR，其他按主语言子标签；不支持的语言（如 it）→ en。
+  - 设置里可改。也可以用 `Loc.FromSteam(Steam 语言名)` 优先跟随 Steam 客户端语言（`schinese/tchinese/koreana/brazilian/latam…`）。
+- **测试开关**：`ZAN_LANG=<code>` 强制语言，不写回设置；`ZAN_LANG=qps` 是伪本地化。
+
+### 接入步骤（每个游戏）
+
+1. **build.sh**：zanc 参数里加 `--embed lang=lang`（`../common/platform/src` 已经在了）。
+2. **启动**：把各自的旧方案（`Tr.Install` / `Tx.Init` / `LangPacks.En` / 往 `Lang.packs` 塞字典）换成：
+   ```csharp
+   Loc.InitGame(settings);   // 读 lang/（内嵌）+ 按设置或系统语言选定
+   settings.Save();          // 首次启动把自动选出的语言存下来
+   ```
+   - zhafantian / xiuxian：`python3 -I ../common/platform/tools/loc.py import-add src/view/Strings.zan`，把 `Add("键","中文","English")` 表转成 `lang/zh-Hans.json` + `lang/en.json`，然后删掉 Strings.zan 里的表。原来的语言代码 `"zh"` 改成 `"zh-Hans"`，已存的设置在读设置之后做一次 `if (s.language == "zh") s.language = "zh-Hans";`。
+   - survivors：把 `LangPacks.En` 的内容存成 `lang/en.json`，删掉写缓存目录那段；`Tx.T(key, zh)` 可以保留（它就是 `Loc.TOr`）。
+   - wuxia-tactics：从零开始，按第 3 步做。
+3. **抽字符串**：
+   ```bash
+   python3 -I ../common/platform/tools/loc.py extract src --out loc-candidates.tsv
+   ```
+   扫出所有写死的中文。TSV 每行有位置、类别、建议键、原文和建议写法：
+   - `plain`：直接改成 `Loc.TOr("键", "中文")`。
+   - `concat`：和变量拼接的，改成模板 `Loc.FOr("hud.gold", "金币：{0}", n)`。
+   - `log`：日志，通常不翻译。
+
+   建议键是 `<文件名>.t<哈希>`，重复跑结果不变；同一段原文已在底本里的，会复用那个键。可以改成有意义的键名。
+   改完跑 `extract src --write-pack`，把代码里所有 `Loc.TOr/T/F/FOr`、`Tr.T/F`、`Tx.T` 的 `键→中文` 合并进 `lang/zh-Hans.json`；同键不同中文会报冲突，退出码 1。
+   - 数据表里的动态键（`Loc.TOr("relic." + id + ".name", r.name)`）扫描抓不到，需要在 `zh-Hans.json` 里手工维护。
+4. **翻译**：复制 `zh-Hans.json` 为其他 9 种语言逐条翻译，保留占位符。每款游戏维护 `lang/GLOSSARY.md`，统一专有名词的译法。
+5. **设置界面的"语言"项**：
+   ```csharp
+   string next = Loc.Next(Loc.Language(), +1);    // 只在有包的语言之间循环（Loc.Available()）
+   settings.language = next; Loc.SetLanguage(next); settings.Save();
+   label = Loc.NativeName(Loc.Language());        // 日本語 / Русский …（语言名永远用母语，不翻译）
+   ```
+6. **版面**：外文通常比中文宽 1.5–2.5 倍。按钮、标签、段落一律用 `TextFit`：
+   ```csharp
+   FitResult r = TextFit.Fit(text, boxW, boxH, 22, 14, G.Measure);   // kit 游戏传 G.Measure；非 kit 用 TextFit.CanvasMeasure
+   for (int i = 0; i < r.lines.Count; i++) G.Text(x, y + i * r.lineHeight, r.lines[i], col, r.size, false);
+   ```
+   处理顺序：
+   1. 先按宽度换行。中日文按字断；西文、俄文、韩文按空格断；遵守避头尾（`，。！？）」` 不放行首，`（「` 不放行尾）。
+   2. 放不下就按比例缩小字号，最小到 `minSize`。
+   3. 还放不下就截断，末尾加 `…`（`r.truncated`）。
+
+   单词只在缩到最小字号时才会被按字母硬断。只限宽不限高时传 `boxH = 0`。
+7. **字体**：
+   - **系统字体路线**（Canvas 的 CPU 后端）：本机实测 ja / ko / ru / de 渲染正常（demo 截图）。
+   - **位图图集路线**（survivors 的 `cjk_font`）：图集必须包含所有语言包里的字：
+     ```bash
+     tools/bake_cjk_font_ofl.py --font <OFL 字体> --license-file OFL.txt OUT src/*.zan lang/*.json
+     ```
+     然后用 `loc-fonts --atlas OUT/cjk_font.txt lang/*.json` 确认没有缺字。
+   - **拿到 OFL 字体之后**：Noto Sans CJK 或思源黑体（同一套字形，覆盖中日韩，含谚文、拉丁、西里尔）建议放 `<游戏>/assets/fonts/`，附 `OFL.txt`，然后：
+     ```bash
+     tools/loc-fonts --font assets/fonts/NotoSansCJKsc-Regular.otf lang/*.json   # 每种语言报告缺字形，有缺字退出码 1
+     ```
+     多个 `--font` 视为回退链，`.ttc` 用 `文件#序号`。
+   - **注意**：中文字体不一定带全西文。本机 `Hiragino Sans GB` 就缺 `ä É ç õ`，德、法、葡语会出方框；韩文要另配 `AppleSDGothicNeo`。所以换字体后每种语言都要跑一遍。
+8. **检查**：test.sh 里加一行：
+   ```bash
+   python3 -I ../common/platform/tools/loc.py check lang --quiet   # 缺键/多余键/占位符/空译文/残留汉字 → 退出码 1；超长只警告（--strict 也算错）
+   ```
+   超长的判定：显示宽度比超过 `--max-ratio`（默认 2.5，CJK 字计 2）且至少多 4 个宽度单位。`--langs all` 检查目录里全部语言；`--json r.json` 输出机器可读结果。
+9. **伪本地化**：找版面溢出、漏抽的字符串，不需要懂外语。
+   ```bash
+   python3 -I ../common/platform/tools/loc.py pseudo lang --out /tmp/qps/qps.json   # 不要把 qps 放进 lang/ 发出去
+   ZAN_LANG_DIR=/tmp/qps ZAN_LANG=qps ./build/<game>                            # 不用重新编译
+   ```
+   伪本地化包的样子是 `[Ðîšþļàý ɱöðé: {0}~~~~~~]`：带重音、加长 40%、方括号包裹。
+   - 看到**没有方括号的文字**：说明是写死、没走 Loc 的字符串。
+   - 看到**右括号被截掉**：说明这个位置会溢出。
+10. **运行期缺键**：`Loc.WriteMissingReport(Path.Combine(AppPaths.Logs(), "loc-missing.json"))` 在退出时写出本次遇到的缺键。截图巡演时每种语言跑一遍，这份报告必须为空。
+
+> **与 `common/kit/Tr.zan` + `tools/lang.py` 的关系**：那是 18 款 kit 小游戏在用的另一套运行时（构建时生成 `LangData.zan`）。两套的文件格式完全相同，都是 `lang/<code>.json`、zh-Hans 源、`{0}` 占位，所以 `loc-check / loc-pseudo / loc-fonts` 对 kit 游戏的 `lang/` 同样适用。四款商业游戏统一用本节的 `Platform.Loc`。
+
+### 工具一览（`tools/`，纯 Python 标准库，跑 `python3 -I tools/tests/test_loc.py` 自测）
+
+| 命令 | 作用 | 退出码 |
+|---|---|---|
+| `loc-extract SRC… [--write-pack] [--include-candidates] [--calls …]` | 扫描写死的中文 → TSV 候选清单；把已接入调用合并进底本 | 同键不同中文 → 1 |
+| `loc-check [lang] [--langs …\|all] [--max-ratio 2.5] [--strict] [--json f]` | 每种语言对比 zh-Hans | 有错误 → 1 |
+| `loc-pseudo [lang] [--from en] [--out f] [--expand 0.4]` | 生成 qps 伪本地化包 | |
+| `loc-fonts --font F [--font F2] [--atlas cjk_font.txt] lang/*.json` | 字体或图集缺字形报告 | 有缺字 → 1 |
+| `loc.py import-add FILE… [--lang-dir lang]` | 迁移 `Add(键, 中文, English)` 表 | 冲突 → 1 |
+
+### 运行时 API（`Platform.Loc` / `Platform.TextFit`）
+- `Loc.InitGame(settings)` / `Init(dirs, code)` / `InitDir(dir, code)` / `SetLanguage(code)` / `Language()` / `Chain()`
+- `T(key)` / `TOr(key, 中文)` / `F(key, a0[,a1[,a2]])` / `FOr(key, 中文模板, a0[,a1[,a2]])` / `FList` / `Fn(key, names, vals)` / `Format` / `FormatNamed`
+- `Available()` / `Next(code, ±1)` / `NativeName(code)` / `Supported`（可改，例如对齐 kit 的 16 种）/ `FromSteam(name)`
+- `SystemLanguage()` / `Match(tag, available)` / `Choose(settings)`
+- `Has(key)` / `Missing()` / `WriteMissingReport(path)` / `Compare(a, b)`；设 `logMissing = true` 会实时打印缺键
+- `TextFit.Fit(text, maxW, maxH, size, minSize, measure)` / `FitEx(…, ellipsis)` / `Layout` / `Wrap` / `CanvasMeasure`；`FitResult { lines, size, lineHeight, width, height, fits, truncated, brokeWord }`
 
 ---
 
@@ -185,9 +297,11 @@ python3 tools/bake_cjk_font_ofl.py --font assets/fonts/NotoSansSC-Regular.otf \
 ## 测试与验证
 
 ```bash
-./tests/run.sh               # 无头：AppPaths/SafeSave（含模拟崩溃）/Settings（含迁移、损坏回退）/KeyRebind/Loc/枚举/限帧，当前 105 项全过
+./tests/run.sh               # 无头：AppPaths/SafeSave（含模拟崩溃）/Settings（含迁移、损坏回退）/KeyRebind/Loc（回退链、系统语言）/TextFit/枚举/限帧，当前 143 项全过
+python3 -I tools/tests/test_loc.py   # 多语言工具 9 项
 ./xcheck/xcheck.sh           # win-x64 / linux-x64 类型检查 + 代码生成
-./demo/build.sh && DEMO_AUTO=1 ./build/platform-demo   # 真窗口：存档、进出全屏、改键、30fps 上限、设置重载
+./demo/build.sh && DEMO_AUTO=1 ./build/platform-demo   # 真窗口：存档、进出全屏、改键、30fps 上限、设置重载（屏幕须解锁；在空目录里跑，避免加载工作目录里别人的 libzan_gui.dylib）
+ZAN_LANG=ja DEMO_SHOT=/tmp/ja.bmp ./build/platform-demo  # 指定语言截图
 ./demo/build.sh && ./build/platform-demo               # 手动：F11 / R / 1 2 3 / M / L / Esc
 ```
 

@@ -123,6 +123,10 @@ public class Loc {
     public static string F(string key, string a0) { return Loc.Format(Loc.T(key), Loc.Args1(a0)); }
     public static string F(string key, string a0, string a1) { List<string> a = Loc.Args1(a0); a.Add(a1); return Loc.Format(Loc.T(key), a); }
     public static string F(string key, string a0, string a1, string a2) { List<string> a = Loc.Args1(a0); a.Add(a1); a.Add(a2); return Loc.Format(Loc.T(key), a); }
+    // 带中文缺省模板的格式化（与 TOr 对应）：Loc.FOr("hud.gold", "金币：{0}", n)
+    public static string FOr(string key, string dflt, string a0) { return Loc.Format(Loc.TOr(key, dflt), Loc.Args1(a0)); }
+    public static string FOr(string key, string dflt, string a0, string a1) { List<string> a = Loc.Args1(a0); a.Add(a1); return Loc.Format(Loc.TOr(key, dflt), a); }
+    public static string FOr(string key, string dflt, string a0, string a1, string a2) { List<string> a = Loc.Args1(a0); a.Add(a1); a.Add(a2); return Loc.Format(Loc.TOr(key, dflt), a); }
     public static string FList(string key, List<string> args) { return Loc.Format(Loc.T(key), args); }
     public static string Fn(string key, List<string> names, List<string> vals) { return Loc.FormatNamed(Loc.T(key), names, vals); }
 

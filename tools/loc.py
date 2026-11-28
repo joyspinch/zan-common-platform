@@ -17,6 +17,8 @@
   pseudo   [LANG_DIR=lang] [--from en|zh-Hans] [--out LANG_DIR/qps.json] [--expand 0.4]
       生成伪本地化包 qps：加重音、加长 40%、方括号包裹，占位符与转义原样保留。
       运行游戏时 ZAN_LANG=qps（Platform.Loc）或 KIT_LANG=qps（kit Tr）即可。
+  import-add SRC_FILE... [--lang-dir lang]
+      迁移旧写法：把源码里的 Add("键", "中文", "English") 表合并进 lang/zh-Hans.json 与 lang/en.json。
   fonts    --font FILE[#index] [--font ...] [--atlas cjk_font.txt] LANG_FILE...
       报告每个语言包里字体（多个 --font 视为回退链）没有字形的字符；有缺字退出码 1。
 
@@ -514,6 +516,34 @@ def cmd_fonts(a):
     return 1 if total_missing else 0
 
 
+# ============================================================ import-add
+
+ADD_RE = re.compile(r'\bAdd\(\s*"((?:[^"\\\n]|\\.)*)"\s*,\s*"((?:[^"\\\n]|\\.)*)"\s*,\s*"((?:[^"\\\n]|\\.)*)"\s*\)')
+
+
+def cmd_import_add(a):
+    zh_path = os.path.join(a.lang_dir, "zh-Hans.json")
+    en_path = os.path.join(a.lang_dir, "en.json")
+    zh = (load_pack(zh_path)[0] or {}) if os.path.exists(zh_path) else {}
+    en = (load_pack(en_path)[0] or {}) if os.path.exists(en_path) else {}
+    n, conflicts = 0, 0
+    for f in a.src:
+        text = open(f, encoding="utf-8").read()
+        for m in ADD_RE.finditer(text):
+            k, z, e = (zan_unescape(x) for x in m.groups())
+            if k in zh and zh[k] != z:
+                print(f"  冲突 {k}: \"{zh[k]}\" vs \"{z}\" ({f})")
+                conflicts += 1
+            zh[k] = z
+            en[k] = e
+            n += 1
+    os.makedirs(a.lang_dir, exist_ok=True)
+    dump_pack(zh_path, dict(sorted(zh.items())))
+    dump_pack(en_path, dict(sorted(en.items())))
+    print(f"导入 {n} 条 → {zh_path}（{len(zh)} 键）、{en_path}（{len(en)} 键）")
+    return 1 if conflicts else 0
+
+
 # ============================================================ main
 
 def main(argv=None):
@@ -542,6 +572,9 @@ def main(argv=None):
     p.add_argument("--from", dest="src_lang", default="")
     p.add_argument("--out", default="")
     p.add_argument("--expand", type=float, default=0.4)
+    ia = sub.add_parser("import-add", help="迁移 Add(键, 中文, English) 表")
+    ia.add_argument("src", nargs="+")
+    ia.add_argument("--lang-dir", default="lang")
     f = sub.add_parser("fonts", help="字体覆盖检查")
     f.add_argument("packs", nargs="+")
     f.add_argument("--font", action="append")
@@ -554,6 +587,8 @@ def main(argv=None):
         return cmd_check(a)
     if a.cmd == "pseudo":
         return cmd_pseudo(a)
+    if a.cmd == "import-add":
+        return cmd_import_add(a)
     if a.cmd == "fonts":
         return cmd_fonts(a)
     ap.print_help()

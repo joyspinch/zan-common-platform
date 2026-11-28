@@ -66,7 +66,7 @@ class Extract(unittest.TestCase):
             self.assertEqual(texts["金币："][1], "concat")
             self.assertEqual(texts["调试信息"][1], "log")
             self.assertIn('带"引号"的中文', texts)
-            self.assertEqual(len(rows), 4)                             # Loc.TOr / Tr.T 里的不算候选
+            self.assertEqual(len(rows), 6)                             # Loc.TOr / Tr.T 里的不算候选；Legacy 的 Add 两条算（默认不认 Add）
             pack = json.load(open(os.path.join(t, "lang", "zh-Hans.json"), encoding="utf-8"))
             self.assertEqual(pack["hud.title"], "标题")                 # Tr.T 收进底本
             self.assertEqual(pack["menu.start"], "开始游戏")
@@ -77,6 +77,19 @@ class Extract(unittest.TestCase):
             k2 = {r[3]: r[2] for r in rows2}["带\"引号\"的中文"]
             self.assertEqual(k, k2)                                    # 建议键稳定
             self.assertTrue(k.startswith("sample.t"))
+
+
+class ImportAdd(unittest.TestCase):
+    def test_import(self):
+        with tempfile.TemporaryDirectory() as t:
+            code, out = run("import-add", os.path.join(FIX, "src", "Sample.zan"), "--lang-dir", t)
+            self.assertEqual(code, 0, out)
+            with open(os.path.join(t, "en.json"), encoding="utf-8") as f:
+                en = json.load(f)
+            with open(os.path.join(t, "zh-Hans.json"), encoding="utf-8") as f:
+                zh = json.load(f)
+            self.assertEqual(en["pause.title"], "PAUSED")
+            self.assertEqual(zh["set.press"], "请按新按键…（Esc 取消）")
 
 
 class Pseudo(unittest.TestCase):

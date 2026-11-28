@@ -13,3 +13,10 @@ public class Sample {
     public static string I() { return Loc.TOr("dup", "甲"); }
     public static string J() { return Loc.TOr("dup", "乙"); }
 }
+public class Legacy {
+    static void Add(string k, string z, string e) { }
+    public static void Install() {
+        Add("pause.title", "暂 停", "PAUSED");
+        Add("set.press", "请按新按键…（Esc 取消）", "Press a key… (Esc cancels)");
+    }
+}
