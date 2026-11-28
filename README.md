@@ -305,6 +305,14 @@ ZAN_LANG=ja DEMO_SHOT=/tmp/ja.bmp ./build/platform-demo  # 指定语言截图
 ./demo/build.sh && ./build/platform-demo               # 手动：F11 / R / 1 2 3 / M / L / Esc
 ```
 
+## 被外部依赖、签名冻结的 API
+`common/kit`（18 款 kit 游戏）直接调用以下接口：改名、删除或改签名都会弄坏它们的构建。
+- `Display.SetMode` / `Toggle` / `Update` / `IsFullscreen` / `Display.Borderless`
+- `Loc.SystemLanguage()` / `Loc.Match(string, List<string>)`
+- `TextFit.Fit(...)`
+
+改 `src/` 时先在副本里编译通过再落地，例如：`cp -R src build/stage/src`，改完后 `zanc tests build/stage/src …`，通过了再拷回 `src/`。所有游戏都在实时编译这个目录。
+
 ## 已知坑（Zan 侧，写给其他会话）
 - 顶层类名不能叫 `T`：它会遮蔽 Zan.Gui 里泛型参数 `T`，导致 `ControlChildren does not implement GetEnumerator` 这种莫名其妙的报错。
 - `new List<string>(dict.Keys)` 只得到 1 个元素；要用 `foreach`。
