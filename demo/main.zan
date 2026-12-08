@@ -9,6 +9,7 @@ using Platform;
 
 // 平台层最小演示：设置读写、F11 全屏、按键重绑定、帧率上限、本地化。
 // DEMO_AUTO=1 时自动跑一遍（含真实窗口全屏切换）并打印 PASS/FAIL，退出码 0/1。
+// DEMO_START_FS=1 另加：设置里存的是全屏，启动时（窗口还没显示）就进全屏。
 public class DemoLoop : IGuiHostLoop {
     Settings s;
     KeyRebind rebind;
@@ -35,6 +36,7 @@ public class DemoLoop : IGuiHostLoop {
         this.auto = Environment.GetEnvironmentVariable("DEMO_AUTO") == "1";
         if (this.auto) { SafeSave.Delete(AppPaths.SettingsFile()); }
         this.s.Load();
+        if (this.auto && Environment.GetEnvironmentVariable("DEMO_START_FS") == "1") { this.s.windowMode = Display.Borderless; }
         Loc.InitGame(this.s);   // 语言包内嵌在 exe（build.sh: --embed demo/lang=lang）；首次按系统语言
         this.s.Save();
         this.s.ApplyInput(host.Input());
@@ -84,6 +86,10 @@ public class DemoLoop : IGuiHostLoop {
             if (this.frames >= 30) { this.avgMs = this.msSum / this.frames; this.msSum = 0; this.frames = 0; }
         }
         if (this.auto) { this.Auto(host); }
+        if (Environment.GetEnvironmentVariable("DEMO_TRACE") == "1" && Stopwatch.GetMicroseconds() - this.traceUs > 200000) {
+            this.traceUs = Stopwatch.GetMicroseconds();
+            Console.WriteLine("  [trace] step " + Convert.ToString(this.step) + " fs=" + Convert.ToString(Display.IsFullscreen(host)) + " client " + this.Size(host) + " pending=" + Convert.ToString(Display.Pending()) + " toggles=" + Convert.ToString(Display.NativeToggles()) + " mode=" + Display.ModeName(Display.Mode()));
+        }
     }
 
     void Check(bool ok, string what) {
@@ -91,36 +97,151 @@ public class DemoLoop : IGuiHostLoop {
         if (!ok) { this.fails = this.fails + 1; }
     }
 
+    // ---- DEMO_AUTO 真窗口自检（时间用 Stopwatch，不受帧率影响）----
+    // 全屏判定 = 原生状态是全屏 且 客户区铺满显示器 且 没有挂起的切换；退出判定 = 回到进全屏前的客户区尺寸。
+    // 进全屏一铺满就立刻退出：这正是 macOS 切换动画里请求被丢弃的场景（以前"永远退不出"）。
+    long traceUs;
+    long autoT0;
+    long phaseUs;
+    int ow;
+    int oh;
+    int cycles;
+    int capIdx;
+    long capFrom;
+    double capSum;
+    int capN;
+
+    double Ms(long since) { return (double)(Stopwatch.GetMicroseconds() - since) / 1000.0; }
+    string Size(GuiHost host) {
+        int d = Display.DpiScale(host);
+        return Convert.ToString(Display.ClientWidth(host) * 100 / d) + "x" + Convert.ToString(Display.ClientHeight(host) * 100 / d);
+    }
+    bool IsFull(GuiHost host) { return Display.IsFullscreen(host) && Display.FillsMonitor(host, -1) && !Display.Pending(); }
+    bool IsBack(GuiHost host, int w, int h) {
+        int d = Display.DpiScale(host);
+        int cw = Display.ClientWidth(host) * 100 / d; int ch = Display.ClientHeight(host) * 100 / d;
+        return !Display.IsFullscreen(host) && !Display.Pending() && cw >= w - 1 && cw <= w + 1 && ch >= h - 1 && ch <= h + 1;
+    }
+    void Next(int st) { this.step = st; this.phaseUs = Stopwatch.GetMicroseconds(); }
+    bool TimedOut(string what, GuiHost host) {
+        if (this.Ms(this.phaseUs) < 6000) { return false; }
+        this.Check(false, what + " (timeout; native fs=" + Convert.ToString(Display.IsFullscreen(host)) + " client " + this.Size(host) + ")");
+        return true;
+    }
+    string MsStr(double v) { return Convert.ToString((int)(v * 100) / 100.0); }
+
     void Auto(GuiHost host) {
-        if (this.step == 0 && this.t > 0.5) {
-            this.step = 1;
+        if (this.autoT0 == 0) { this.autoT0 = Stopwatch.GetMicroseconds(); this.Next(0); }
+        bool startFs = Environment.GetEnvironmentVariable("DEMO_START_FS") == "1";
+        if (this.step == 0) {
+            if (this.Ms(this.autoT0) < 500) { return; }
             string slot = AppPaths.SaveFile("auto");
             this.Check(SafeSave.Write(slot, "{\"level\":3}", 1) && SafeSave.Read(slot).payload == "{\"level\":3}", "save slot in " + AppPaths.Saves());
-            this.Check(!Display.IsFullscreen(host), "starts windowed");
+            if (startFs) { this.Next(5); return; }
+            this.Check(!Display.IsFullscreen(host), "starts windowed (" + this.Size(host) + ")");
+            this.ow = Display.ClientWidth(host) * 100 / Display.DpiScale(host);
+            this.oh = Display.ClientHeight(host) * 100 / Display.DpiScale(host);
             Display.SetMode(host, Display.Borderless);
-        } else if (this.step == 1 && this.t > 2.5) {
-            this.step = 2;
-            this.Check(Display.IsFullscreen(host) && Display.Mode() == Display.Borderless, "borderless fullscreen entered (stage " + Convert.ToString(host.StageWidth()) + "x" + Convert.ToString(host.StageHeight()) + ")");
-            Display.SetMode(host, Display.Windowed, 1024, 576, 0);
-        } else if (this.step == 2 && this.t > 4.5) {
-            this.step = 3;
-            this.Check(!Display.IsFullscreen(host) && Display.Mode() == Display.Windowed, "back to windowed");
+            this.Next(1);
+        } else if (this.step == 5) {   // DEMO_START_FS：Start() 里窗口还没显示就请求了全屏
+            if (this.IsFull(host)) {
+                this.Check(true, "started fullscreen from settings, fills monitor " + this.Size(host) + " after " + Convert.ToString((int)this.Ms(this.autoT0)) + "ms");
+                Display.SetMode(host, Display.Windowed);
+                this.Next(6);
+            } else if (this.TimedOut("start in fullscreen", host)) { this.Next(10); }
+        } else if (this.step == 6) {
+            if (!Display.IsFullscreen(host) && !Display.Pending() && !Display.FillsMonitor(host, -1)) {
+                this.Check(true, "left startup fullscreen -> " + this.Size(host));
+                this.ow = Display.ClientWidth(host) * 100 / Display.DpiScale(host);
+                this.oh = Display.ClientHeight(host) * 100 / Display.DpiScale(host);
+                Display.SetMode(host, Display.Borderless);
+                this.Next(1);
+            } else if (this.TimedOut("leave startup fullscreen", host)) { this.Next(10); }
+        } else if (this.step == 1) {
+            if (this.IsFull(host)) {
+                this.Check(Display.Mode() == Display.Borderless, "real fullscreen: client " + this.Size(host) + " == monitor after " + Convert.ToString((int)this.Ms(this.phaseUs)) + "ms");
+                Display.SetMode(host, Display.Windowed);   // 立刻退出：落在切换动画里
+                this.Next(2);
+            } else if (this.TimedOut("enter real fullscreen", host)) { this.Next(10); }
+        } else if (this.step == 2) {
+            if (this.IsBack(host, this.ow, this.oh)) {
+                this.Check(Display.Mode() == Display.Windowed, "exit after real fullscreen -> original " + this.Size(host) + " after " + Convert.ToString((int)this.Ms(this.phaseUs)) + "ms (native toggles so far " + Convert.ToString(Display.NativeToggles()) + ")");
+                this.cycles = 0;
+                Display.Toggle(host);
+                this.Next(3);
+            } else if (this.TimedOut("exit to original size " + Convert.ToString(this.ow) + "x" + Convert.ToString(this.oh), host)) { this.Next(10); }
+        } else if (this.step == 3) {   // 连续切换 3 次（F11 路径：Toggle）
+            if (this.IsFull(host)) { Display.Toggle(host); this.Next(4); }
+            else if (this.TimedOut("toggle cycle " + Convert.ToString(this.cycles + 1) + " enter", host)) { this.Next(10); }
+        } else if (this.step == 4) {
+            if (this.IsBack(host, this.ow, this.oh)) {
+                this.cycles = this.cycles + 1;
+                if (this.cycles >= 3) {
+                    this.Check(true, "toggle x3: each cycle filled the monitor and came back to " + this.Size(host));
+                    Display.SetMode(host, Display.Borderless);
+                    this.Next(7);
+                } else { Display.Toggle(host); this.Next(3); }
+            } else if (this.TimedOut("toggle cycle " + Convert.ToString(this.cycles + 1) + " exit", host)) { this.Next(10); }
+        } else if (this.step == 7) {
+            if (this.IsFull(host)) { Display.SetMode(host, Display.Windowed, 1024, 576, 0); this.Next(8); }
+            else if (this.TimedOut("enter before resize", host)) { this.Next(10); }
+        } else if (this.step == 8) {
+            if (this.IsBack(host, 1024, 576)) {
+                this.Check(true, "exit to explicit 1024x576 -> " + this.Size(host));
+                Display.Toggle(host);          // 连按两次 F11：第二次落在进全屏的切换动画里
+                this.Next(13);
+            } else if (this.TimedOut("exit to 1024x576", host)) { this.Next(10); }
+        } else if (this.step == 13) {
+            if (this.Ms(this.phaseUs) >= 150) { Display.Toggle(host); this.Next(14); }
+        } else if (this.step == 14) {
+            if (this.Ms(this.phaseUs) > 1500 && this.IsBack(host, 1024, 576)) {
+                this.Check(Display.Mode() == Display.Windowed, "double F11 within 150ms -> ends windowed " + this.Size(host) + " (native toggles so far " + Convert.ToString(Display.NativeToggles()) + ")");
+                this.Next(10);
+            } else if (this.TimedOut("double F11 settles windowed", host)) { this.Next(10); }
+        } else if (this.step == 10) {
             this.rebind.Begin("jump", 0);
             this.rebind.Feed(Vk.Letter("k"));
             this.Check(this.s.Keys("jump")[0] == Vk.Letter("k"), "rebind jump -> K");
-            this.limiter.SetTarget(30);
-            this.frames = 0; this.msSum = 0; this.avgMs = 0;
-        } else if (this.step == 3 && this.t > 6.5) {
-            this.step = 4;
-            this.Check(this.avgMs > 30 && this.avgMs < 37, "fps cap 30 -> avg " + Convert.ToString((int)(this.avgMs * 10) / 10.0) + " ms/frame");
+            this.capIdx = 0;
+            this.StartCap();
+            this.Next(11);
+        } else if (this.step == 11) {
+            int[] caps = new int[] { 30, 60, 120, 0 };
+            int cap = caps[this.capIdx];
+            if (this.Ms(this.phaseUs) > 500 && this.limiter.lastFrameMs > 0) {
+                this.capSum = this.capSum + this.limiter.lastFrameMs; this.capN = this.capN + 1;
+            }
+            if (this.Ms(this.phaseUs) > 2500) {
+                double avg = this.capN > 0 ? this.capSum / this.capN : 0;
+                double want = cap > 0 ? 1000.0 / cap : 1000.0 / this.RefreshHz(host);
+                bool ok = avg > want * 0.95 && avg < want * 1.05;
+                this.Check(ok, "fps cap " + (cap > 0 ? Convert.ToString(cap) : "off") + " -> avg " + this.MsStr(avg) + " ms/frame (want " + this.MsStr(want) + ", " + (FrameLimiter.HostPaced() ? "host-paced" : "sleep") + ")");
+                this.capIdx = this.capIdx + 1;
+                if (this.capIdx < caps.Length) { this.StartCap(); this.Next(11); }
+                else { this.Next(12); }
+            }
+        } else if (this.step == 12) {
             this.s.fpsCap = 30;
+            this.limiter.SetTarget(30);
             this.Check(this.s.Save(), "settings saved");
             Settings r = new Settings(AppPaths.SettingsFile());
             r.DefaultBinding("jump", Vk.Space);
             this.Check(r.Load() && r.fpsCap == 30 && r.Keys("jump")[0] == Vk.Letter("k"), "settings reload");
             Console.WriteLine(this.fails == 0 ? "DEMO AUTO: ALL PASS" : "DEMO AUTO: " + Convert.ToString(this.fails) + " FAIL");
+            this.step = 99;
             host.RequestStop();
         }
+    }
+
+    double RefreshHz(GuiHost host) {
+        double r = host.App().RefreshRate();
+        return r < 24 || r > 1000 ? 60.0 : Math.Round(r);
+    }
+
+    void StartCap() {
+        int[] caps = new int[] { 30, 60, 120, 0 };
+        this.limiter.SetTarget(caps[this.capIdx]);
+        this.capSum = 0; this.capN = 0;
     }
 
     // 逻辑单位量字（CDraw 视口缩放下）。
