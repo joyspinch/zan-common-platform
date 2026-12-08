@@ -4,8 +4,8 @@ using System.Collections.Generic;
 namespace Platform;
 
 #if MACOS
-// macOS：objc runtime（libobjc 总能链接）+ CoreGraphics/CoreFoundation（运行期 dlopen + 委托调用，
-// 不依赖 Gui 驱动是否把框架带进链接）。所有调用都是"标量参数 / 标量返回"，不传结构体，arm64 与 x64 ABI 一致。
+// macOS：objc runtime（libobjc 总能链接；现在只有 Loc 的 NSLocale 查询在用）+ CoreGraphics/CoreFoundation
+// （运行期 dlopen + 委托调用，不依赖 Gui 驱动是否把框架带进链接）。所有调用都是"标量参数 / 标量返回"，不传结构体，arm64 与 x64 ABI 一致。
 public class ObjC {
     [DllImport("objc", EntryPoint = "objc_getClass")]
     public static extern nint Class(string name);
@@ -82,35 +82,9 @@ public class CG {
     }
 }
 
+// 全屏切换不在这里：新引擎（2026-12）的 Window.ToggleFullScreen()/IsFullScreen() 就是原生全屏空间，
+// 由 Display 直接调用（见 Display.zan）。这里只剩 CoreGraphics 显示器/分辨率枚举。
 public class DisplayMac {
-    const long MaskFullScreen = 16384;      // NSWindowStyleMaskFullScreen
-    const long BehaviorFullScreenPrimary = 128;
-    static int transition = 0;              // 发起切换后的若干帧内视为动画中
-
-    public static bool IsFullscreen(nint win) {
-        return (ObjC.SendL(win, ObjC.Sel("styleMask")) & DisplayMac.MaskFullScreen) != 0;
-    }
-
-    public static bool Transitioning() { return DisplayMac.transition > 0; }
-    public static void Tick() { if (DisplayMac.transition > 0) { DisplayMac.transition = DisplayMac.transition - 1; } }
-
-    // macOS 没有给普通 App 的独占全屏；Borderless = 原生全屏空间（toggleFullScreen:）。
-    public static int SetMode(nint win, int cur, int want) {
-        bool fs = DisplayMac.IsFullscreen(win);
-        bool wantFs = want != Display.Windowed;
-        if (wantFs) {
-            long cb = ObjC.SendL(win, ObjC.Sel("collectionBehavior"));
-            if ((cb & DisplayMac.BehaviorFullScreenPrimary) == 0) {
-                ObjC.SendVL(win, ObjC.Sel("setCollectionBehavior:"), cb | DisplayMac.BehaviorFullScreenPrimary);
-            }
-        }
-        if (fs != wantFs) {
-            ObjC.SendP(win, ObjC.Sel("toggleFullScreen:"), 0);
-            DisplayMac.transition = 120;
-        }
-        return wantFs ? Display.Borderless : Display.Windowed;
-    }
-
     static List<uint> Ids() {
         List<uint> r = new List<uint>();
         if (!CG.Load()) { return r; }

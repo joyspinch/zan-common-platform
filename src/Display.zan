@@ -7,19 +7,39 @@ using Game.Foundation.Gui;
 namespace Platform;
 
 // 窗口 / 无边框全屏 / 独占全屏切换、显示器与分辨率枚举、vsync 能力查询。
-//   macOS：objc runtime（toggleFullScreen: 原生全屏空间）+ CoreGraphics 枚举 —— 本机实测
-//   Windows：user32 去边框铺满显示器；独占全屏 ChangeDisplaySettingsExA —— 未实测
-//   Linux：X11 _NET_WM_STATE_FULLSCREEN；分辨率只报当前 X screen —— 未实测
-// 每帧调一次 Display.Update(host)：处理 macOS 全屏动画结束后的延迟操作，并同步玩家用系统手势退出全屏的状态。
+//   macOS：引擎原生 Window.ToggleFullScreen()（系统全屏空间）+ CoreGraphics 枚举 —— 本机实测
+//   Linux Wayland：引擎原生 ToggleFullScreen（xdg_toplevel set/unset_fullscreen）—— 未实测
+//   Windows：user32 去边框铺满显示器；独占全屏 ChangeDisplaySettingsExA —— 未实测（引擎的 ToggleFullScreen 在 Win 上只是最大化）
+//   Linux X11：_NET_WM_STATE_FULLSCREEN；分辨率只报当前 X screen —— 未实测（引擎的 ToggleFullScreen 在 X11 上只是最大化）
+// 每帧调一次 Display.Update(host)：
+//   * macOS 在切换动画（约 0.3–1 秒）里会**丢弃**新的 toggleFullScreen 请求，或者先把 styleMask 翻过去再中止翻回来。
+//     这里记下"想要的状态"：原生状态没到位就每 500ms 重发一次（动画中重发会被系统忽略，所以不会来回翻）；
+//     到位后要保持 600ms 才算完成（Pending() 变 false）；6 秒还不到位就放弃，以原生状态为准；
+//   * 玩家用绿灯 / Ctrl+Cmd+F / 系统手势切换时，没有挂起请求，模式跟随原生状态；
+//   * 退出全屏后要恢复的窗口尺寸在退出完成后才设置（动画期间改尺寸会被系统覆盖），不到位会重试；
+//   * 把宿主交给 FrameLimiter，让帧率上限走宿主自己的出帧节拍（见 FrameLimiter.zan）。
 public class Display {
     public const int Windowed = 0;
     public const int Borderless = 1;
     public const int Exclusive = 2;
 
     static int mode = 0;
-    static int pendingW = 0;   // 退出全屏后要恢复的窗口尺寸（逻辑像素）
+    // 原生全屏（mac / Wayland）挂起的请求：-1 无，0 想要窗口，1 想要全屏
+    static int want = -1;
+    static long issuedUs = 0;
+    static long pendingSinceUs = 0;
+    static int toggles = 0;          // 实际发出的原生切换次数（含重发），给测试/诊断用
+    // 退出全屏后要设置的客户区尺寸（逻辑像素）
+    static int pendingW = 0;
     static int pendingH = 0;
-    static int pendingWait = 0;
+    static long sizeSinceUs = 0;
+    static long sizeFirstUs = 0;     // 第一次设置尺寸的时刻（0 = 还没设）
+    static long sizeLastUs = 0;
+
+    public const long RetryUs = 500000;      // 原生状态未到位时的重发间隔
+    public const long SettleUs = 600000;     // 原生状态到位后还要保持这么久才算切换完成（被系统中止的切换会先翻过去再翻回来）
+    public const long GiveUpUs = 6000000;    // 超过就放弃挂起请求
+    public const long SizeGiveUpUs = 3000000;
 
     public static string ModeName(int m) {
         if (m == Display.Borderless) { return "borderless"; }
@@ -33,9 +53,82 @@ public class Display {
         return Display.Windowed;
     }
 
-    public static nint Handle(GuiHost host) {
+    public static nint Handle(Game.Foundation.Gui.GuiHost host) {
         if (host == null || host.App() == null || host.App().window == null) { return 0; }
-        return host.App().window.handle;
+        return host.App().window.GetHandle();
+    }
+
+    // 本平台是否用引擎原生全屏（mac 全屏空间 / Wayland xdg fullscreen）；否则走本模块自己的 Win32 / X11 实现。
+    public static bool NativeFullscreen() {
+        #if MACOS
+        return true;
+        #elif LINUX
+        return Display.OnWayland();
+        #else
+        return false;
+        #endif
+    }
+
+    // 引擎能否报告真实全屏状态（mac 读 styleMask；Wayland 的 IsFullScreen 引擎未实现，恒 false）。
+    static bool NativeStateKnown() {
+        #if MACOS
+        return true;
+        #else
+        return false;
+        #endif
+    }
+
+    public static bool OnWayland() {
+        #if LINUX
+        return Gui.Backend.Platform.Window() is Gui.Platform.Wayland.WaylandPlatform;
+        #else
+        return false;
+        #endif
+    }
+
+    // 客户区设备像素（Retina 上是物理像素）与 DPI 缩放百分比。
+    public static int ClientWidth(Game.Foundation.Gui.GuiHost host) {
+        if (Display.Handle(host) == 0) { return 0; }
+        return host.App().window.ClientWidth();
+    }
+    public static int ClientHeight(Game.Foundation.Gui.GuiHost host) {
+        if (Display.Handle(host) == 0) { return 0; }
+        return host.App().window.ClientHeight();
+    }
+    public static int DpiScale(Game.Foundation.Gui.GuiHost host) {
+        if (Display.Handle(host) == 0) { return 100; }
+        int d = host.App().window.GetDpiScale();
+        return d > 0 ? d : 100;
+    }
+
+    // 客户区是否已铺满某块显示器（按逻辑像素比较，容差 2）。monitor<0 = 任意一块。用来确认"真的全屏了"。
+    public static bool FillsMonitor(Game.Foundation.Gui.GuiHost host, int monitor) {
+        int d = Display.DpiScale(host);
+        int w = Display.ClientWidth(host) * 100 / d;
+        int h = Display.ClientHeight(host) * 100 / d;
+        List<MonitorInfo> ms = Display.Monitors();
+        for (int i = 0; i < ms.Count; i = i + 1) {
+            if (monitor >= 0 && i != monitor) { continue; }
+            int dw = w - ms[i].width; int dh = h - ms[i].height;
+            if (dw >= -2 && dw <= 2 && dh >= -2 && dh <= 2) { return true; }
+        }
+        return false;
+    }
+
+    // 还有没到位的切换（原生全屏请求挂起，或退出后的窗口尺寸还没设好）。
+    public static bool Pending() { return Display.want >= 0 || Display.pendingW > 0; }
+
+    public static int NativeToggles() { return Display.toggles; }
+
+    static bool NativeIsFs(Game.Foundation.Gui.GuiHost host) {
+        if (Display.NativeStateKnown()) { return host.App().window.IsFullScreen(); }
+        return Display.mode != Display.Windowed;
+    }
+
+    static void NativeToggle(Game.Foundation.Gui.GuiHost host) {
+        host.App().window.ToggleFullScreen();
+        Display.issuedUs = Stopwatch.GetMicroseconds();
+        Display.toggles = Display.toggles + 1;
     }
 
     public static int Mode() { return Display.mode; }
@@ -53,27 +146,46 @@ public class Display {
     // 后端交换间隔在驱动里固定，游戏侧无法关闭 → 三平台都返回 false；"vsync 关" 请用 FrameLimiter 设上限。
     public static bool VsyncControllable() { return false; }
 
-    // 切换显示模式。w/h 为窗口模式的客户区尺寸或独占全屏分辨率（<=0 表示保持）。返回实际生效的模式。
+    // 切换显示模式。w/h 为窗口模式的客户区尺寸或独占全屏分辨率（<=0 表示保持）。返回实际生效（或已请求、正在过渡）的模式。
+    // macOS 上切换是异步的：返回后原生状态要过几十毫秒到一秒才到位，用 IsFullscreen / FillsMonitor / Pending 观察。
     public static int SetMode(GuiHost host, int newMode, int w, int h, int monitor) {
+        FrameLimiter.Bind(host);
         nint win = Display.Handle(host);
         if (win == 0) { return Display.mode; }
         if (newMode == Display.Exclusive && !Display.ExclusiveSupported()) { newMode = Display.Borderless; }
-        #if MACOS
-        Display.mode = DisplayMac.SetMode(win, Display.mode, newMode);
-        #elif WINDOWS
+        if (Display.NativeFullscreen()) {
+            bool wantFs = newMode != Display.Windowed;
+            int prev = Display.mode;
+            Display.mode = wantFs ? Display.Borderless : Display.Windowed;
+            long now = Stopwatch.GetMicroseconds();
+            if (Display.NativeStateKnown()) {
+                if (host.App().window.IsFullScreen() != wantFs) {
+                    if (Display.want != (wantFs ? 1 : 0)) { Display.pendingSinceUs = now; }
+                    Display.want = wantFs ? 1 : 0;
+                    Display.NativeToggle(host);
+                } else if (Display.want >= 0 && Display.want != (wantFs ? 1 : 0)) {
+                    // 反向请求还没完成又被撤回：原生状态正是想要的，只等它稳定
+                    Display.want = wantFs ? 1 : 0;
+                    Display.pendingSinceUs = now;
+                }
+            } else if ((prev != Display.Windowed) != wantFs) {
+                Display.NativeToggle(host);   // Wayland：状态读不到，按记录的模式翻转
+            }
+            if (!wantFs && w > 0 && h > 0) {
+                Display.pendingW = w; Display.pendingH = h; Display.sizeSinceUs = now; Display.sizeFirstUs = 0;
+            }
+            if (wantFs) { Display.pendingW = 0; }
+            Display.Update(host);
+            return Display.mode;
+        }
+        #if WINDOWS
         Display.mode = DisplayWin.SetMode(win, Display.mode, newMode, w, h, monitor);
         #elif LINUX
         Display.mode = DisplayX11.SetMode(win, Display.mode, newMode);
         #endif
         if (Display.mode == Display.Windowed && w > 0 && h > 0) {
-            #if MACOS
-            // 原生全屏退出有约 0.5–1 秒动画，动画期间改尺寸会被系统覆盖：等 Update 里确认退出后再改。
-            Display.pendingW = w; Display.pendingH = h; Display.pendingWait = 90;
-            Display.Update(host);
-            #else
             host.App().window.SetClientSize(w, h);
             host.App().window.Center();
-            #endif
         }
         return Display.mode;
     }
@@ -85,7 +197,7 @@ public class Display {
         return Display.SetMode(host, Display.mode == Display.Windowed ? Display.Borderless : Display.Windowed, 0, 0, 0);
     }
 
-    // 按设置应用显示模式；返回实际模式（并写回 s.windowMode）。帧率上限请自行用 FrameLimiter(s.fpsCap)。
+    // 按设置应用显示模式；返回实际模式（并写回 s.windowMode）。帧率上限用 FrameLimiter(s.fpsCap)，它会自动接到这个宿主上。
     public static int Apply(GuiHost host, Settings s) {
         int m = Display.SetMode(host, s.windowMode, s.width, s.height, s.monitor);
         s.windowMode = m;
@@ -94,32 +206,52 @@ public class Display {
 
     // 每帧调用（很便宜）。
     public static void Update(GuiHost host) {
+        FrameLimiter.Bind(host);
         nint win = Display.Handle(host);
         if (win == 0) { return; }
-        #if MACOS
-        bool fs = DisplayMac.IsFullscreen(win);
-        if (!fs && Display.mode == Display.Borderless && !DisplayMac.Transitioning()) { Display.mode = Display.Windowed; }
-        if (fs && Display.mode == Display.Windowed && !DisplayMac.Transitioning()) { Display.mode = Display.Borderless; }
+        if (!Display.NativeFullscreen()) { return; }
+        long now = Stopwatch.GetMicroseconds();
+        bool fs = Display.NativeIsFs(host);
+        if (Display.want >= 0) {
+            bool wantFs = Display.want == 1;
+            if (fs == wantFs) {
+                if (now - Display.issuedUs >= Display.SettleUs) { Display.want = -1; }
+            } else if (now - Display.pendingSinceUs > Display.GiveUpUs) {
+                Display.want = -1;                       // 放弃：以原生状态为准
+                Display.mode = fs ? Display.Borderless : Display.Windowed;
+            } else if (now - Display.issuedUs >= Display.RetryUs) {
+                Display.NativeToggle(host);              // 上一次多半落在切换动画里被系统丢掉了
+            }
+        } else if (Display.NativeStateKnown()) {
+            Display.mode = fs ? Display.Borderless : Display.Windowed;   // 玩家用系统手段切换
+        }
         if (Display.pendingW > 0) {
-            if (!fs) {
-                host.App().window.SetClientSize(Display.pendingW, Display.pendingH);
-                host.App().window.Center();
-                Display.pendingW = 0;
+            if (Display.want >= 0 || fs) {
+                if (now - Display.sizeSinceUs > Display.GiveUpUs) { Display.pendingW = 0; }
             } else {
-                Display.pendingWait = Display.pendingWait - 1;
-                if (Display.pendingWait <= 0) { Display.pendingW = 0; }
+                int d = Display.DpiScale(host);
+                int cw = Display.ClientWidth(host) * 100 / d;
+                int ch = Display.ClientHeight(host) * 100 / d;
+                int dw = cw - Display.pendingW; int dh = ch - Display.pendingH;
+                if (dw >= -1 && dw <= 1 && dh >= -1 && dh <= 1) {
+                    Display.pendingW = 0;
+                } else if (Display.sizeFirstUs != 0 && now - Display.sizeFirstUs > Display.SizeGiveUpUs) {
+                    Display.pendingW = 0;
+                } else if (Display.sizeFirstUs == 0 || now - Display.sizeLastUs >= 300000) {
+                    host.App().window.SetClientSize(Display.pendingW, Display.pendingH);
+                    host.App().window.Center();
+                    if (Display.sizeFirstUs == 0) { Display.sizeFirstUs = now; }
+                    Display.sizeLastUs = now;
+                }
             }
         }
-        DisplayMac.Tick();
-        #endif
     }
 
-    // 原生层面的全屏状态（macOS 读 styleMask；其他平台返回本模块记录的状态）。
+    // 原生层面的全屏状态（macOS 读引擎 Window.IsFullScreen；其他平台返回本模块记录的状态）。
+    // 注意 macOS 上进入全屏时这个值会比"客户区铺满显示器"早一两帧变 true，要确认铺满请用 FillsMonitor。
     public static bool IsFullscreen(GuiHost host) {
         nint win = Display.Handle(host);
-        #if MACOS
-        if (win != 0) { return DisplayMac.IsFullscreen(win); }
-        #endif
+        if (win != 0 && Display.NativeStateKnown()) { return host.App().window.IsFullScreen(); }
         return Display.mode != Display.Windowed;
     }
 

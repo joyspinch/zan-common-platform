@@ -3,16 +3,26 @@ using System.Threading;
 
 namespace Platform;
 
-// 目标帧率限制器（sleep 补偿）。在 IGuiHostLoop.Update 开头调 limiter.Wait()。
-// 策略：按"理想时间线"推进截止时刻（而不是每帧从当前时刻起算），用粗 sleep 睡到截止前 ~2ms，
-// 剩余用短自旋补齐；落后超过一帧时重置时间线，避免追帧抖动。fps<=0 表示不限。
-// 注意：宿主本身按显示器刷新出帧，所以上限只在低于刷新率时生效（如 60Hz 屏上限 30）。
+// 目标帧率限制器。在 IGuiHostLoop.Update 开头调 limiter.Wait()；改上限调 SetTarget(fps)。fps<=0 表示不限。
+//
+// 有宿主时（Display.Apply / SetMode / Update 被调过，或手动 Attach(host)）：**不睡**，把上限交给宿主自己的
+// 出帧节拍 GuiHost.SetMaxFps（引擎在等事件时按截止时刻出帧，实测 30/60/120 → 33.3/16.7/8.3ms）。
+//   为什么不能在 Update 里睡：宿主每帧末尾向显示链路（vsync）预约下一帧并给自己定 100ms 的保底超时；
+//   显示链路回调不来时（2026-12 引擎在本机就是这样，连不限帧的空程序都是 101ms/帧），每帧都会等满 100ms，
+//   在 Update 里再怎么睡都只会更慢。走 SetMaxFps 时宿主改用自己的计时器节拍，不依赖显示链路。
+//   "不限"时也给宿主设成显示器刷新率，同样是为了绕开那 100ms 保底。
+//
+// 没有宿主时（无头测试、自动化）：按"理想时间线"推进截止时刻，用粗 sleep 睡到截止前 ~2ms，剩余短自旋补齐；
+// 落后超过一帧时重置时间线，避免追帧抖动。
 public class FrameLimiter {
     public int fps;
-    public double spinMs;       // 自旋窗口（毫秒），默认 2
+    public double spinMs;       // 自旋窗口（毫秒），默认 2（只用于无宿主的 sleep 模式）
     long nextUs;
-    public double lastFrameMs;  // 最近一帧实际间隔
+    public double lastFrameMs;  // 最近两次 Wait 之间的实际间隔
     long lastUs;
+
+    static Game.Foundation.Gui.GuiHost host = null;
+    static int hostFps = -1;    // 已设给宿主的上限（-1 = 还没设）
 
     public FrameLimiter(int fps) {
         this.fps = fps;
@@ -26,9 +36,37 @@ public class FrameLimiter {
 
     public long IntervalUs() { return this.fps <= 0 ? 0L : 1000000L / (long)this.fps; }
 
+    // 把限帧交给这个宿主（Display 每帧会自动调，游戏一般不用手动调）。传 null 退回 sleep 模式。
+    public static void Bind(Game.Foundation.Gui.GuiHost h) {
+        if (FrameLimiter.host != h) { FrameLimiter.host = h; FrameLimiter.hostFps = -1; }
+    }
+
+    public void Attach(Game.Foundation.Gui.GuiHost h) { FrameLimiter.Bind(h); }
+
+    // 当前是否由宿主出帧节拍限帧（否则是 sleep 模式）。
+    public static bool HostPaced() {
+        return FrameLimiter.host != null && FrameLimiter.host.App() != null;
+    }
+
+    // 实际交给宿主的上限：fps>0 就是它；不限时用显示器刷新率（读不到按 60）。
+    public int HostTarget() {
+        if (this.fps > 0) { return this.fps; }
+        double r = 0.0;
+        if (FrameLimiter.HostPaced() && FrameLimiter.host.App().window != null) { r = FrameLimiter.host.App().RefreshRate(); }
+        if (r < 24.0 || r > 1000.0) { r = 60.0; }
+        return (int)Math.Round(r);
+    }
+
     public void Wait() {
         long now = Stopwatch.GetMicroseconds();
-        if (this.fps > 0) {
+        if (FrameLimiter.HostPaced()) {
+            int target = this.HostTarget();
+            if (target != FrameLimiter.hostFps) {
+                FrameLimiter.host.SetMaxFps(target);
+                FrameLimiter.hostFps = target;
+            }
+            this.nextUs = 0;
+        } else if (this.fps > 0) {
             long iv = this.IntervalUs();
             if (this.nextUs == 0 || now - this.nextUs > iv) {
                 this.nextUs = now + iv;      // 首帧或落后太多：重置时间线
