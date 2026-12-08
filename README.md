@@ -26,10 +26,10 @@ common/platform/
 | SafeSave | **实测**（含模拟崩溃） | 未上机；底层 `File.Move` = `MoveFileExW(REPLACE_EXISTING)` | 未上机；底层 `rename` + fsync |
 | Settings / KeyRebind / Loc / TextFit | **实测**（平台无关） | 同左（纯 Zan） | 同左 |
 | 系统语言检测 | **实测**（`NSLocale preferredLanguages` → `zh-Hans-US`） | **未实测**（`GetUserDefaultLocaleName`） | 读 `LANGUAGE/LC_ALL/LC_MESSAGES/LANG`，规则有单测 |
-| Display 全屏切换 | **实测**：`toggleFullScreen:` 进/出原生全屏（styleMask 12→16396→12；`DEMO_AUTO=1` 真窗口自检全过） | **未实测**：无边框铺满 + `ChangeDisplaySettingsExA` 独占 | **未实测**：`_NET_WM_STATE_FULLSCREEN` |
+| Display 全屏切换 | **实测**（2026-12 引擎）：引擎原生 `Window.ToggleFullScreen()`；`DEMO_AUTO=1` 真窗口确认客户区 == 显示器 1920×1080、退出回原尺寸、连切 3 次、动画中连按两次 F11 都正确 | **未实测**：无边框铺满 + `ChangeDisplaySettingsExA` 独占（引擎的 ToggleFullScreen 在 Win 上只是最大化，不用） | X11 **未实测**：`_NET_WM_STATE_FULLSCREEN`；Wayland **未实测**：引擎原生 xdg fullscreen |
 | Display 显示器/分辨率枚举 | **实测**（CoreGraphics，运行期加载） | **未实测**（EnumDisplayDevicesA / EnumDisplaySettingsA） | **未实测**，只报当前 X screen 尺寸 |
 | vsync 开关 | 不可控 | 不可控 | 不可控 |
-| FrameLimiter | **实测**（60fps×30 帧 = 502–504ms） | 纯 Zan，未上机 | 纯 Zan，未上机 |
+| FrameLimiter | **实测**真窗口 30 / 60 / 120 / 不限 → 33.3 / 16.7 / 8.3 / 16.7 ms；无头 sleep 模式 60fps×30 帧 = 500ms | 走宿主 `SetMaxFps`（纯 Zan），未上机 | 同左，未上机 |
 | 字体烘焙脚本 | 授权检查**实测**；烘焙需要 Pillow（本机没装，没跑） | — | — |
 
 "未实测"的代码都通过了交叉目标的类型检查和代码生成（`./xcheck/xcheck.sh`：win-x64 / linux-x64 生成 LLVM IR）。
@@ -143,19 +143,25 @@ rb.Begin("jump", 0);                      // 监听：下一个键绑到 jump �
 | `SetMode(host, Windowed/Borderless/Exclusive, w, h, monitor)` | 返回实际生效模式。macOS / Linux 不支持独占，会降级为 Borderless |
 | `Toggle(host)` | 窗口 ↔ 无边框全屏 |
 | `Apply(host, settings)` | 按设置应用 |
-| `Update(host)` | **每帧调**：macOS 全屏动画结束后才改窗口尺寸；玩家用系统手势（⌃⌘F）退出全屏时同步状态 |
-| `IsFullscreen(host)` / `Mode()` | |
+| `Update(host)` | **每帧调**：原生全屏请求没到位就重发（见下）；退出完成后才改窗口尺寸；玩家用绿灯 / ⌃⌘F 切换时同步状态；把宿主交给 FrameLimiter |
+| `IsFullscreen(host)` / `Mode()` | 原生状态 / 本模块记录的模式。mac 上进全屏时 `IsFullscreen` 会比客户区铺满早一两帧变 true |
+| `FillsMonitor(host, monitor)` / `Pending()` | 客户区是否已铺满显示器（-1 = 任意一块）/ 还有没到位的切换。"真的全屏了" = `IsFullscreen && FillsMonitor && !Pending` |
+| `ClientWidth/ClientHeight/DpiScale(host)`、`NativeFullscreen()`、`NativeToggles()` | 客户区设备像素与缩放；本平台是否走引擎原生全屏；已发出的原生切换次数（诊断用） |
 | `Monitors()` / `Modes(monitor)` / `WindowSizes(monitor)` | 显示器、可选分辨率（去重降序）、窗口模式推荐尺寸（16:9，≤显示器 90%） |
 | `VsyncControllable()` | 恒为 false，原因见下 |
-| `new FrameLimiter(fps)` → 每帧 `Wait()` | 按理想时间线推进；粗 sleep 到截止前 2ms，剩下的自旋补齐；落后超过一帧就重置。`lastFrameMs` 是实测帧间隔 |
+| `new FrameLimiter(fps)` → 每帧 `Wait()`；改上限 `SetTarget(fps)` | 有宿主时（`Display.Apply/SetMode/Update` 调过即自动绑定，或 `Attach(host)`）**不睡**，把上限交给 `GuiHost.SetMaxFps`；不限（0）时设成显示器刷新率。没有宿主时（无头）按理想时间线 sleep + 自旋。`lastFrameMs` 是实测帧间隔，`FrameLimiter.HostPaced()` 看当前走哪条路 |
 
 **各平台实现**
-- **macOS**：`objc_msgSend`（`[DllImport("objc")]`）调 `NSWindow toggleFullScreen:`，先给窗口加 `NSWindowCollectionBehaviorFullScreenPrimary`。Gui 的窗口是无边框 NSWindow，`window.handle` 就是 `NSWindow*`。枚举用 CoreGraphics / CoreFoundation，**运行期 `Interop.Load` 加委托调用**：`[DllImport]` 的库名会被当成 `-l` 传给链接器，框架名链接不上；而且只在 Gui 驱动被拉进来时才碰巧可解析。所有调用都是标量参数，不传结构体，arm64 / x64 ABI 一致。
+- **macOS**：调引擎原生 `host.App().window.ToggleFullScreen()` / `IsFullScreen()`（就是 `NSWindow toggleFullScreen:` 和 styleMask 的全屏位；新引擎的窗口是带自绘标题栏的普通 NSWindow，默认就能进全屏空间，不用再改 collectionBehavior）。本模块不再自己发 objc 消息切全屏；`ObjC` 类只剩 Loc 查 `NSLocale`。显示器枚举仍用 CoreGraphics / CoreFoundation，**运行期 `Interop.Load` 加委托调用**（`[DllImport]` 的库名会被当成 `-l` 传给链接器，框架名链接不上）。
+  - **切换是异步的，而且会被系统丢掉**：AppKit 在全屏切换动画里（进入后客户区 ~20ms 就铺满，但动画还要再跑 0.3–1 秒）收到的 `toggleFullScreen:` 会被直接丢弃，或者先把 styleMask 翻过去再中止翻回来。旧实现只发一次，所以"进全屏后马上退出"会永远退不出。现在 `Display` 记住想要的状态：原生状态不对就每 500ms 重发（动画中重发会被忽略，不会来回翻），到位后保持 600ms 才算完成，6 秒还不到位就放弃、以原生状态为准。
   - 没有独占全屏（macOS 普通 App 不该切分辨率）。`monitor` 参数被忽略，全屏会进入窗口当前所在的显示器。
+- **Linux Wayland（未实测）**：引擎的 Wayland 后端（`WAYLAND_DISPLAY` 非空时自动选用）有真全屏，直接调 `ToggleFullScreen()`。但引擎的 Wayland `IsFullScreen` 没实现（恒 false），所以状态按本模块记录的模式，不做重发。
 - **Windows（未实测）**：`user32`。保存窗口样式和位置 → 去掉 `WS_CAPTION | WS_THICKFRAME`，加 `WS_POPUP` → `SetWindowPos` 铺满目标显示器。独占全屏先 `ChangeDisplaySettingsExA(CDS_FULLSCREEN)`，失败就降级为无边框；回窗口模式时 `ChangeDisplaySettingsA(NULL)` 恢复桌面分辨率。DEVMODEA / DISPLAY_DEVICEA / MONITORINFO 都按 x64 偏移手工布局。
-- **Linux（未实测）**：运行期加载 `libX11.so.6`，单独开一个 Display 连接，向根窗口发 `_NET_WM_STATE` ClientMessage（与引擎自己做最大化的方式相同）。不用 XRandR 改分辨率，独占降级为无边框；显示器枚举只返回当前 X screen。
+- **Linux X11（未实测）**：引擎的 `ToggleFullScreen` 在 X11 上只是最大化，所以仍用自己的实现：运行期加载 `libX11.so.6`，单独开一个 Display 连接，向根窗口发 `_NET_WM_STATE` ClientMessage（与引擎自己做最大化的方式相同）。不用 XRandR 改分辨率，独占降级为无边框；显示器枚举只返回当前 X screen。
 
-**vsync**：Zan 宿主每帧都按显示器刷新出帧（`RequestAnimationFrame` / `TakeDisplayFrame`），驱动里把交换间隔固定成 0、自己掐节拍，游戏侧没有开关。所以 `Settings.vsync` 只记录玩家偏好，"关 vsync" 的效果无法实现。上限可以用 FrameLimiter 设（只在低于刷新率时生效，例如 60Hz 屏限 30）。
+**vsync**：Zan 宿主不限帧时按显示器刷新出帧：每帧末尾向显示链路预约下一帧（`RequestDisplayFrame`），同时给自己定一个 **100ms 的保底超时**。游戏侧没有交换间隔开关，`Settings.vsync` 只记录玩家偏好。
+
+**为什么以前限帧多睡约 70ms**（2026-12 引擎，本机实测）：显示链路回调在这台机器上根本不来（显示器醒着、1920×1080@60），连一个什么都不做的空程序都是 101ms/帧，每帧都在等那 100ms 保底超时。FrameLimiter 在 Update 里 sleep 只会更慢（30fps 上限 → 101–106ms）。宿主自带的 `GuiHost.SetMaxFps` 走另一条路：按自己的计时器节拍出帧，不依赖显示链路，实测 30/60/120 → 33.32/16.66/8.33ms。所以 FrameLimiter 现在有宿主时只负责调 `SetMaxFps`，"不限"也设成刷新率。上限可以高于刷新率（120 在 60Hz 屏上就是 8.3ms 出一帧）。
 
 ---
 
@@ -297,10 +303,13 @@ python3 tools/bake_cjk_font_ofl.py --font assets/fonts/NotoSansSC-Regular.otf \
 ## 测试与验证
 
 ```bash
-./tests/run.sh               # 无头：AppPaths/SafeSave（含模拟崩溃）/Settings（含迁移、损坏回退）/KeyRebind/Loc（回退链、系统语言）/TextFit/枚举/限帧，当前 143 项全过
+./tests/run.sh               # 无头：AppPaths/SafeSave（含模拟崩溃）/Settings（含迁移、损坏回退）/KeyRebind/Loc（回退链、系统语言）/TextFit/枚举/限帧（sleep 模式），当前 143 项全过
 python3 -I tools/tests/test_loc.py   # 多语言工具 9 项
 ./xcheck/xcheck.sh           # win-x64 / linux-x64 类型检查 + 代码生成
-./demo/build.sh && DEMO_AUTO=1 ./build/platform-demo   # 真窗口：存档、进出全屏、改键、30fps 上限、设置重载（屏幕须解锁；在空目录里跑，避免加载工作目录里别人的 libzan_gui.dylib）
+./demo/build.sh && DEMO_AUTO=1 ./build/platform-demo   # 真窗口：存档、真全屏（客户区==显示器）、进全屏后立刻退出回原尺寸、连切 3 次、退到 1024×576、动画中连按两次 F11、30/60/120/不限 帧率、改键、设置重载
+DEMO_START_FS=1 DEMO_AUTO=1 ./build/platform-demo      # 同上，另测"设置里存的是全屏、启动时窗口还没显示就进全屏"
+# 真窗口测试：屏幕须解锁、显示器醒着（caffeinate -u -d -t 120 &）；在空目录里跑，避免加载工作目录里别人的 libzan_gui.dylib；
+# 新引擎 zanc 不再自动加 -L build/，必要时 export ZAN_LIB_PATH=$ZAN_HOME/build
 ZAN_LANG=ja DEMO_SHOT=/tmp/ja.bmp ./build/platform-demo  # 指定语言截图
 ./demo/build.sh && ./build/platform-demo               # 手动：F11 / R / 1 2 3 / M / L / Esc
 ```
@@ -318,3 +327,6 @@ ZAN_LANG=ja DEMO_SHOT=/tmp/ja.bmp ./build/platform-demo  # 指定语言截图
 - `new List<string>(dict.Keys)` 只得到 1 个元素；要用 `foreach`。
 - `JsonValue.Put` 是追加且"首键胜"，对已有键无效，要用 `Set`。
 - 屏幕锁定或窗口不可见时，GuiHost 会卡在 `WaitEvent`，任何窗口程序都不会推进。自动化测试要在解锁状态下跑。
+- （2026-12 引擎）新增的 `Gui.GuiHost` 与 `Game.Foundation.Gui.GuiHost` 重名：同时 `using Gui;` 和用到 `GuiHost` 的文件会报 E1019 ambiguous，写全名 `Game.Foundation.Gui.GuiHost`（本目录的新代码都写全名）。
+- （2026-12 引擎）宿主不限帧时依赖显示链路回调，回调不来就每帧等满 100ms。要稳定帧率就设 `GuiHost.SetMaxFps`（FrameLimiter 已自动做）；**不要在 Update 里 `Thread.Sleep` 限帧**。
+- （2026-12 引擎）macOS 全屏切换动画里的 `toggleFullScreen:` 会被丢弃；自己调 `window.ToggleFullScreen()` 的代码要检查结果并重发（`Display` 已处理）。
