@@ -1,10 +1,10 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
-using Gui;
-using Game.Foundation;
-using Game.Foundation.Gui;
-using Game.Kit;
+using Zan.Gui;
+using Zan.Game.Foundation;
+using Zan.Game.Foundation.Gui;
+using Zan.Game.Kit;
 using Platform;
 
 // 平台层最小演示：设置读写、F11 全屏、按键重绑定、帧率上限、本地化。

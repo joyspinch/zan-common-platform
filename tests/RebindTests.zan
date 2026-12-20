@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Game.Foundation;
+using Zan.Game.Foundation;
 using Platform;
 
 public class RebindTests {

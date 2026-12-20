@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Game.Foundation;
-
+using Zan.Game.Foundation;
 namespace Platform;
 
 // "按任意键绑定"流程：

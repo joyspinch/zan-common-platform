@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Generic;
-using Gui;
-using Gui.Backend;
-using Game.Foundation.Gui;
-
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Game.Foundation.Gui;
 namespace Platform;
 
 // 窗口 / 无边框全屏 / 独占全屏切换、显示器与分辨率枚举、vsync 能力查询。
@@ -53,7 +52,7 @@ public class Display {
         return Display.Windowed;
     }
 
-    public static nint Handle(Game.Foundation.Gui.GuiHost host) {
+    public static nint Handle(Zan.Game.Foundation.Gui.GuiHost host) {
         if (host == null || host.App() == null || host.App().window == null) { return 0; }
         return host.App().window.GetHandle();
     }
@@ -80,29 +79,29 @@ public class Display {
 
     public static bool OnWayland() {
         #if LINUX
-        return Gui.Backend.Platform.Window() is Gui.Platform.Wayland.WaylandPlatform;
+        return Zan.Gui.Backend.Platform.Window() is Zan.Gui.Platform.Wayland.WaylandPlatform;
         #else
         return false;
         #endif
     }
 
     // 客户区设备像素（Retina 上是物理像素）与 DPI 缩放百分比。
-    public static int ClientWidth(Game.Foundation.Gui.GuiHost host) {
+    public static int ClientWidth(Zan.Game.Foundation.Gui.GuiHost host) {
         if (Display.Handle(host) == 0) { return 0; }
         return host.App().window.ClientWidth();
     }
-    public static int ClientHeight(Game.Foundation.Gui.GuiHost host) {
+    public static int ClientHeight(Zan.Game.Foundation.Gui.GuiHost host) {
         if (Display.Handle(host) == 0) { return 0; }
         return host.App().window.ClientHeight();
     }
-    public static int DpiScale(Game.Foundation.Gui.GuiHost host) {
+    public static int DpiScale(Zan.Game.Foundation.Gui.GuiHost host) {
         if (Display.Handle(host) == 0) { return 100; }
         int d = host.App().window.GetDpiScale();
         return d > 0 ? d : 100;
     }
 
     // 客户区是否已铺满某块显示器（按逻辑像素比较，容差 2）。monitor<0 = 任意一块。用来确认"真的全屏了"。
-    public static bool FillsMonitor(Game.Foundation.Gui.GuiHost host, int monitor) {
+    public static bool FillsMonitor(Zan.Game.Foundation.Gui.GuiHost host, int monitor) {
         int d = Display.DpiScale(host);
         int w = Display.ClientWidth(host) * 100 / d;
         int h = Display.ClientHeight(host) * 100 / d;
@@ -120,12 +119,12 @@ public class Display {
 
     public static int NativeToggles() { return Display.toggles; }
 
-    static bool NativeIsFs(Game.Foundation.Gui.GuiHost host) {
+    static bool NativeIsFs(Zan.Game.Foundation.Gui.GuiHost host) {
         if (Display.NativeStateKnown()) { return host.App().window.IsFullScreen(); }
         return Display.mode != Display.Windowed;
     }
 
-    static void NativeToggle(Game.Foundation.Gui.GuiHost host) {
+    static void NativeToggle(Zan.Game.Foundation.Gui.GuiHost host) {
         host.App().window.ToggleFullScreen();
         Display.issuedUs = Stopwatch.GetMicroseconds();
         Display.toggles = Display.toggles + 1;

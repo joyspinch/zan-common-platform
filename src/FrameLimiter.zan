@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Zan.Game.Foundation.Gui;
 
 namespace Platform;
 
@@ -21,7 +22,7 @@ public class FrameLimiter {
     public double lastFrameMs;  // 最近两次 Wait 之间的实际间隔
     long lastUs;
 
-    static Game.Foundation.Gui.GuiHost host = null;
+    static Zan.Game.Foundation.Gui.GuiHost host = null;
     static int hostFps = -1;    // 已设给宿主的上限（-1 = 还没设）
 
     public FrameLimiter(int fps) {
@@ -37,11 +38,11 @@ public class FrameLimiter {
     public long IntervalUs() { return this.fps <= 0 ? 0L : 1000000L / (long)this.fps; }
 
     // 把限帧交给这个宿主（Display 每帧会自动调，游戏一般不用手动调）。传 null 退回 sleep 模式。
-    public static void Bind(Game.Foundation.Gui.GuiHost h) {
+    public static void Bind(Zan.Game.Foundation.Gui.GuiHost h) {
         if (FrameLimiter.host != h) { FrameLimiter.host = h; FrameLimiter.hostFps = -1; }
     }
 
-    public void Attach(Game.Foundation.Gui.GuiHost h) { FrameLimiter.Bind(h); }
+    public void Attach(Zan.Game.Foundation.Gui.GuiHost h) { FrameLimiter.Bind(h); }
 
     // 当前是否由宿主出帧节拍限帧（否则是 sleep 模式）。
     public static bool HostPaced() {

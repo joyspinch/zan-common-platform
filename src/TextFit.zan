@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Gui;
-
+using Zan.Gui;
 namespace Platform;
 
 // 量字宽：返回 s 在字号 size 下的宽度（与 size 同单位）。用 common/kit 的游戏直接传 G.Measure。

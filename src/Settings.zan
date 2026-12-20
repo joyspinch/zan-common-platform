@@ -1,9 +1,8 @@
 using System;
 using System.IO;
-using System.Json;
+using Zan.Json;
 using System.Collections.Generic;
-using Game.Foundation;
-
+using Zan.Game.Foundation;
 namespace Platform;
 
 // 一个动作的按键列表（VK 码，见 Keys）。
