@@ -301,7 +301,7 @@ public class Loc {
         Dictionary<string, string> b = Lang.Pack(targetCode);
         if (a == null) { return r; }
         // 注意：new List<string>(dict.Keys) 在 Zan 里只得到 1 个元素，必须 foreach。
-        foreach (string k in a.Keys) {
+        foreach (string k in a) {
             string v = null;
             if (b == null || !b.TryGetValue(k, out v)) { r.Add(k); }
         }
