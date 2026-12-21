@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Numerics;
 using Zan.Json;
 using System.Collections.Generic;
 using Zan.Game.Foundation;
@@ -269,33 +270,33 @@ public class Settings {
 
     public string ToJson() {
         JsonValue root = JsonValue.NewObject();
-        root.PutInt("version", Settings.CurrentVersion);
+        root["version"] = Settings.CurrentVersion;
         JsonValue d = JsonValue.NewObject();
-        d.PutStr("mode", Display.ModeName(this.windowMode));
-        d.PutInt("width", this.width);
-        d.PutInt("height", this.height);
-        d.PutInt("monitor", this.monitor);
-        d.PutBool("vsync", this.vsync);
-        d.PutInt("fpsCap", this.fpsCap);
-        root.Put("display", d);
+        d["mode"] = Display.ModeName(this.windowMode);
+        d["width"] = this.width;
+        d["height"] = this.height;
+        d["monitor"] = this.monitor;
+        d["vsync"] = this.vsync;
+        d["fpsCap"] = this.fpsCap;
+        root["display"] = d;
         JsonValue a = JsonValue.NewObject();
-        a.PutDouble("master", this.master);
-        a.PutDouble("music", this.music);
-        a.PutDouble("sfx", this.sfx);
-        a.PutDouble("voice", this.voice);
-        a.PutBool("muted", this.muted);
-        root.Put("audio", a);
-        root.PutStr("language", this.language);
+        a["master"] = this.master;
+        a["music"] = this.music;
+        a["sfx"] = this.sfx;
+        a["voice"] = this.voice;
+        a["muted"] = this.muted;
+        root["audio"] = a;
+        root["language"] = this.language;
         JsonValue b = JsonValue.NewObject();
         for (int i = 0; i < this.bindings.Count; i = i + 1) {
             JsonValue ks = JsonValue.NewArray();
             for (int k = 0; k < this.bindings[i].keys.Count; k = k + 1) { ks.AppendStr(KeyNames.Id(this.bindings[i].keys[k])); }
-            b.Put(this.bindings[i].action, ks);
+            b[this.bindings[i].action] = ks;
         }
-        root.Put("bindings", b);
+        root["bindings"] = b;
         JsonValue x = JsonValue.NewObject();
-        for (int i = 0; i < this.extraKeys.Count; i = i + 1) { x.PutStr(this.extraKeys[i], this.extraVals[i]); }
-        root.Put("extra", x);
+        for (int i = 0; i < this.extraKeys.Count; i = i + 1) { x[this.extraKeys[i]] = this.extraVals[i]; }
+        root["extra"] = x;
         return root.PrettyToJson();
     }
 
@@ -307,44 +308,43 @@ public class Settings {
         Settings.MigrateBuiltin(root);
         if (this.onMigrate != null) { this.onMigrate(root); }
         this.ResetAll();
-        JsonValue d = root.Get("display");
-        if (d != null && d.IsObject()) {
+        JsonValue d = root["display"];
+        if (d.IsObject()) {
             this.windowMode = Display.ModeFromName(d.Str("mode", "windowed"));
-            this.width = Settings.Clamp(d.Int("width", this.width), 320, 16384);
-            this.height = Settings.Clamp(d.Int("height", this.height), 200, 16384);
-            this.monitor = Settings.Clamp(d.Int("monitor", 0), 0, 64);
+            this.width = Math.Clamp(d.Int("width", this.width), 320, 16384);
+            this.height = Math.Clamp(d.Int("height", this.height), 200, 16384);
+            this.monitor = Math.Clamp(d.Int("monitor", 0), 0, 64);
             this.vsync = d.Bool("vsync", true);
-            this.fpsCap = Settings.Clamp(d.Int("fpsCap", 0), 0, 1000);
+            this.fpsCap = Math.Clamp(d.Int("fpsCap", 0), 0, 1000);
         }
-        JsonValue a = root.Get("audio");
-        if (a != null && a.IsObject()) {
-            this.master = Settings.Unit(a.Double("master", this.master));
-            this.music = Settings.Unit(a.Double("music", this.music));
-            this.sfx = Settings.Unit(a.Double("sfx", this.sfx));
-            this.voice = Settings.Unit(a.Double("voice", this.voice));
+        JsonValue a = root["audio"];
+        if (a.IsObject()) {
+            this.master = Math.Clamp(a.Double("master", this.master), 0.0, 1.0);
+            this.music = Math.Clamp(a.Double("music", this.music), 0.0, 1.0);
+            this.sfx = Math.Clamp(a.Double("sfx", this.sfx), 0.0, 1.0);
+            this.voice = Math.Clamp(a.Double("voice", this.voice), 0.0, 1.0);
             this.muted = a.Bool("muted", false);
         }
         this.language = root.Str("language", "");
-        JsonValue b = root.Get("bindings");
-        if (b != null && b.IsObject()) {
+        JsonValue b = root["bindings"];
+        if (b.IsObject()) {
             for (int i = 0; i < b.Count(); i = i + 1) {
                 JsonValue ks = b.ValAt(i);
                 if (ks == null || !ks.IsArray()) { continue; }
                 List<int> keys = new List<int>();
-                for (int k = 0; k < ks.Count(); k = k + 1) {
-                    JsonValue kv = ks.At(k);
-                    int code = kv.IsString() ? KeyNames.Parse(kv.AsString("")) : kv.AsInt(0);
+                foreach (JsonValue kv in ks) {
+                    int code = kv.IsString() ? KeyNames.Parse(kv.Str()) : kv.Int();
                     if (code > 0) { keys.Add(code); }
                 }
                 // 不认识的动作也保留（可能是新版本加的），默认表里的动作覆盖默认。
                 this.SetKeys(b.KeyAt(i), keys);
             }
         }
-        JsonValue x = root.Get("extra");
-        if (x != null && x.IsObject()) {
+        JsonValue x = root["extra"];
+        if (x.IsObject()) {
             for (int i = 0; i < x.Count(); i = i + 1) {
                 JsonValue v = x.ValAt(i);
-                if (v != null && v.IsString()) { this.Set(x.KeyAt(i), v.AsString("")); }
+                if (v != null && v.IsString()) { this.Set(x.KeyAt(i), v.Str()); }
             }
         }
         this.version = Settings.CurrentVersion;
@@ -380,6 +380,5 @@ public class Settings {
         // if (v < 3) { ...下一次改格式写在这里... v = 3; }
     }
 
-    static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
-    static double Unit(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
 }

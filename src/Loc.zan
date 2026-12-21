@@ -339,7 +339,7 @@ public class SysLocale {
         nint s = ObjC.SendPL(arr, ObjC.Sel("objectAtIndex:"), 0L);
         nint utf8 = ObjC.Send(s, ObjC.Sel("UTF8String"));
         if (utf8 == 0) { return SysLocale.Posix(); }
-        return Marshal.PtrToStringUtf8(utf8);
+        return Marshal.PtrToStringUtf8(utf8) ?? "";
     }
     #endif
 
