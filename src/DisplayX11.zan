@@ -14,6 +14,8 @@ public delegate int XDimFn(nint dpy, int screen);
 public delegate int XSendEventFn(nint dpy, long w, int propagate, long mask, nint ev);
 public delegate int XFlushFn(nint dpy);
 
+public delegate int XCloseDisplayFn(nint dpy);
+
 // libX11 运行期加载（Steam Linux Runtime / Deck 自带 libX11.so.6），避免链接期 -lX11。
 public class X11 {
     static bool loaded = false;
@@ -25,6 +27,7 @@ public class X11 {
     public static XDimFn XDisplayHeight;
     public static XSendEventFn XSendEvent;
     public static XFlushFn XFlush;
+    public static XCloseDisplayFn XCloseDisplay;
 
     public static bool Load() {
         if (X11.loaded) { return X11.XOpenDisplay != null; }
@@ -46,6 +49,8 @@ public class X11 {
         X11.XDisplayHeight = (XDimFn)f[5];
         X11.XSendEvent = (XSendEventFn)f[6];
         X11.XFlush = (XFlushFn)f[7];
+        nint closeSym = Interop.Symbol(lib, "XCloseDisplay");
+        if (closeSym != 0) { X11.XCloseDisplay = (XCloseDisplayFn)closeSym; }
         return true;
     }
 }
@@ -58,6 +63,14 @@ public class DisplayX11 {
         return DisplayX11.dpy;
     }
 
+    public static void Close() {
+        if (DisplayX11.dpy != 0) {
+            nint cur = DisplayX11.dpy;
+            DisplayX11.dpy = 0;
+            if (X11.XCloseDisplay != null) { X11.XCloseDisplay(cur); }
+        }
+    }
+
     // action: 0 移除，1 添加，2 切换
     static void WmState(long xid, int action) {
         nint d = DisplayX11.Dpy();
@@ -65,21 +78,25 @@ public class DisplayX11 {
         long stateAtom = X11.XInternAtom(d, "_NET_WM_STATE", 0);
         long fsAtom = X11.XInternAtom(d, "_NET_WM_STATE_FULLSCREEN", 0);
         nint ev = NativeMemory.Alloc(192);           // sizeof(XEvent) on LP64
-        for (int i = 0; i < 192; i = i + 8) { Marshal.WriteInt64(ev, i, 0L); }
-        Marshal.WriteInt32(ev, 0, 33);               // type = ClientMessage
-        Marshal.WriteInt32(ev, 16, 1);               // send_event = True
-        Marshal.WriteIntPtr(ev, 24, d);              // display
-        Marshal.WriteInt64(ev, 32, xid);             // window
-        Marshal.WriteInt64(ev, 40, stateAtom);       // message_type
-        Marshal.WriteInt32(ev, 48, 32);              // format
-        Marshal.WriteInt64(ev, 56, (long)action);    // data.l[0]
-        Marshal.WriteInt64(ev, 64, fsAtom);          // data.l[1]
-        Marshal.WriteInt64(ev, 72, 0L);              // data.l[2]
-        Marshal.WriteInt64(ev, 80, 1L);              // data.l[3] 来源 = 普通应用
-        long mask = (1L << 20) | (1L << 19);         // SubstructureRedirect | SubstructureNotify
-        X11.XSendEvent(d, X11.XDefaultRootWindow(d), 0, mask, ev);
-        X11.XFlush(d);
-        NativeMemory.Free(ev);
+        if (ev == 0) { return; }
+        try {
+            for (int i = 0; i < 192; i = i + 8) { Marshal.WriteInt64(ev, i, 0L); }
+            Marshal.WriteInt32(ev, 0, 33);               // type = ClientMessage
+            Marshal.WriteInt32(ev, 16, 1);               // send_event = True
+            Marshal.WriteIntPtr(ev, 24, d);              // display
+            Marshal.WriteInt64(ev, 32, xid);             // window
+            Marshal.WriteInt64(ev, 40, stateAtom);       // message_type
+            Marshal.WriteInt32(ev, 48, 32);              // format
+            Marshal.WriteInt64(ev, 56, (long)action);    // data.l[0]
+            Marshal.WriteInt64(ev, 64, fsAtom);          // data.l[1]
+            Marshal.WriteInt64(ev, 72, 0L);              // data.l[2]
+            Marshal.WriteInt64(ev, 80, 1L);              // data.l[3] 来源 = 普通应用
+            long mask = (1L << 20) | (1L << 19);         // SubstructureRedirect | SubstructureNotify
+            X11.XSendEvent(d, X11.XDefaultRootWindow(d), 0, mask, ev);
+            X11.XFlush(d);
+        } finally {
+            NativeMemory.Free(ev);
+        }
     }
 
     // X11 下不做真正的改分辨率（XRandR 改模式对 Deck/合成器很不友好）；Exclusive 降级为 Borderless。

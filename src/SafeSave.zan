@@ -123,7 +123,7 @@ public class SafeSave {
         string tmp = path + ".tmp";
         try {
             string dir = Path.GetDirectoryName(path);
-            if (dir != null && dir != "" && !Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
+            if (dir != null && dir != "" && !Directory.Exists(dir)) { Directory.CreateDirectoryRecursive(dir); }
             File.WriteAllText(tmp, data);
             File.FlushToDisk(tmp);
             SafeSave.Fault(1);
@@ -133,9 +133,13 @@ public class SafeSave {
                 if (envelope) { keep = SafeSave.Parse(SafeSave.ReadAll(path)).ok; }
                 if (keep) {
                     string bt = path + ".bak.tmp";
-                    File.Copy(path, bt);
-                    File.FlushToDisk(bt);
-                    File.Move(bt, path + ".bak");
+                    try {
+                        File.Copy(path, bt);
+                        File.FlushToDisk(bt);
+                        File.Move(bt, path + ".bak");
+                    } finally {
+                        SafeSave.TryDelete(bt);
+                    }
                 }
             }
             SafeSave.Fault(2);

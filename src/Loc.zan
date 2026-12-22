@@ -350,10 +350,13 @@ public class SysLocale {
     // 【未实测】GetUserDefaultLocaleName → "zh-CN" / "zh-TW" / "pt-BR"。
     public static string Win() {
         nint buf = NativeMemory.Alloc(85 * 2);
-        int n = GetUserDefaultLocaleName(buf, 85);
-        string r = n > 1 ? Marshal.PtrToStringUni(buf) : "";
-        NativeMemory.Free(buf);
-        return r;
+        if (buf == 0) { return ""; }
+        try {
+            int n = GetUserDefaultLocaleName(buf, 85);
+            return n > 1 ? (Marshal.PtrToStringUni(buf) ?? "") : "";
+        } finally {
+            NativeMemory.Free(buf);
+        }
     }
     #endif
 }

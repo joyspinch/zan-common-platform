@@ -90,13 +90,18 @@ public class DisplayMac {
         if (!CG.Load()) { return r; }
         nint buf = NativeMemory.Alloc(4 * 16);
         nint cnt = NativeMemory.Alloc(8);
-        Marshal.WriteInt32(cnt, 0);
-        if (CG.GetActiveDisplayList(16, buf, cnt) == 0) {
-            int n = Marshal.ReadInt32(cnt);
-            for (int i = 0; i < n && i < 16; i = i + 1) { r.Add((uint)Marshal.ReadInt32(buf, i * 4)); }
+        try {
+            if (buf != 0 && cnt != 0) {
+                Marshal.WriteInt32(cnt, 0);
+                if (CG.GetActiveDisplayList(16, buf, cnt) == 0) {
+                    int n = Marshal.ReadInt32(cnt);
+                    for (int i = 0; i < n && i < 16; i = i + 1) { r.Add((uint)Marshal.ReadInt32(buf, i * 4)); }
+                }
+            }
+        } finally {
+            if (buf != 0) { NativeMemory.Free(buf); }
+            if (cnt != 0) { NativeMemory.Free(cnt); }
         }
-        NativeMemory.Free(buf);
-        NativeMemory.Free(cnt);
         if (r.Count == 0) { r.Add(CG.MainDisplayID()); }
         return r;
     }
@@ -114,7 +119,13 @@ public class DisplayMac {
             m.height = (int)CG.PixelsHigh(ids[i]);
             m.primary = ids[i] == main;
             nint mode = CG.CopyDisplayMode(ids[i]);
-            if (mode != 0) { m.refresh = CG.ModeRefresh(mode); CG.ModeRelease(mode); }
+            if (mode != 0) {
+                try {
+                    m.refresh = CG.ModeRefresh(mode);
+                } finally {
+                    CG.ModeRelease(mode);
+                }
+            }
             r.Add(m);
         }
         return r;
@@ -127,12 +138,15 @@ public class DisplayMac {
         uint id = monitor >= 0 && monitor < ids.Count ? ids[monitor] : ids[0];
         nint arr = CG.CopyAllDisplayModes(id, 0);
         if (arr == 0) { return r; }
-        long n = CG.ArrayCount(arr);
-        for (long i = 0; i < n; i = i + 1) {
-            nint m = CG.ArrayAt(arr, i);
-            r.Add(new VideoMode((int)CG.ModeWidth(m), (int)CG.ModeHeight(m), CG.ModeRefresh(m)));
+        try {
+            long n = CG.ArrayCount(arr);
+            for (long i = 0; i < n; i = i + 1) {
+                nint m = CG.ArrayAt(arr, i);
+                r.Add(new VideoMode((int)CG.ModeWidth(m), (int)CG.ModeHeight(m), CG.ModeRefresh(m)));
+            }
+        } finally {
+            CG.Release(arr);
         }
-        CG.Release(arr);
         return r;
     }
 }
